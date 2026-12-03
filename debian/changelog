@@ -1,3 +1,26 @@
+keel (0.23.119) unstable; urgency=medium
+
+  * Decision 0045, section 12 (proposed): the replica of a pair gets the
+    web certificate of the primary. An ACME http-01 challenge reaches
+    only the primary, so the replica had no valid certificate before a
+    move. keel database watch on the replica, with tls.acme enabled,
+    asks the other member for its chain and key with the signed secret
+    message tls/certificate on the members' channel, as for the Anubis
+    key. It asks only when its copy is missing, self-signed, lacks a
+    declared name or ends in 30 days or less, and at most once an hour.
+    The other member gives only a certificate that a CA issued, that is
+    not expired and whose key belongs to it. The replica takes it only
+    when it covers each declared name and ends later than its copy, and
+    writes the three files of confconsole's deploy hook with the owner
+    and mode of the old files, then reloads the web servers.
+  * The renewal job runs on the primary only: the watch turns it off on
+    the replica and on on the primary (copied from confconsole when it
+    is not there). keel spec apply requests no certificate on a replica.
+    A primary with no ACME account and a certificate that ends in 30
+    days or less is alerted once (check tls-certificate).
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Thu, 03 Dec 2026 00:00:00 +0000
+
 keel (0.23.118) unstable; urgency=medium
 
   * keel#313: keel-database-position.service does not restart in a loop
