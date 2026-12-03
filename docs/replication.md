@@ -70,7 +70,7 @@ database:
   again. An answer that is no key refuses the step. A key that is there
   is never replaced.
 - **The web certificate comes from the pair too** (decision 0045,
-  section 12, proposed). An ACME `http-01` challenge reaches only the
+  section 12, accepted). An ACME `http-01` challenge reaches only the
   node that DNS gives, the primary, so the replica cannot get a
   certificate of its own. `keel database watch` on the replica (the
   VIP's role from its newest claim, so after a move the old primary
