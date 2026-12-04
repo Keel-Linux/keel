@@ -8,6 +8,7 @@ scratch tree has no locale archive of its own to ask.
 """
 
 import base64
+import os
 import shutil
 import socket
 import subprocess
@@ -89,6 +90,9 @@ class SystemState:
     acme_domains: File | None = None
     acme_account: bool = False
     acme_wrapper: bool = False
+    # confconsole's renewal job: None when it is not there, else whether
+    # it is executable (its auto-renew toggle; keel#356)
+    acme_renewal_job: bool | None = None
     # the VIP's role here, from the newest claim (keel.system.dbpair); a
     # replica gets its certificate from the primary (0045, section 12)
     pair_role: str | None = None
@@ -147,6 +151,7 @@ def observe(root: str, doc: dict, start: bool = False,
         acme_domains=tree.read(paths.DEHYDRATED_DOMAINS),
         acme_account=acme_account(tree),
         acme_wrapper=tree.exists(ACME_WRAPPER),
+        acme_renewal_job=renewal_job(root),
         pair_role=pair_role(root, doc),
         init_fence=init_fence_up(live),
         now=datetime.now(timezone.utc),
@@ -186,6 +191,16 @@ def account_hash(ca_url: str) -> str:
     """dehydrated's name for a CA's account: `echo "$CA" | urlbase64`"""
     encoded = base64.b64encode(f"{ca_url}\n".encode()).decode()
     return encoded.rstrip("=").replace("+", "-").replace("/", "_")
+
+
+def renewal_job(root: str) -> bool | None:
+    """Whether confconsole's renewal job is there and executable"""
+    from keel.system.tls import CRON
+    try:
+        mode = os.stat(os.path.join(root, CRON)).st_mode
+    except OSError:
+        return None
+    return bool(mode & 0o111)
 
 
 def pair_role(root: str, doc: dict) -> str | None:

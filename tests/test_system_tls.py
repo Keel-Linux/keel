@@ -64,6 +64,11 @@ def runs(steps):
     return [a.argv for a in actions(steps) if isinstance(a, Run)]
 
 
+def requests(steps):
+    """The runs of confconsole's wrapper (keel#356 adds the job's chmod)"""
+    return [argv for argv in runs(steps) if WRAPPER in argv]
+
+
 class TestRequest(unittest.TestCase):
     def test_nothing_declared_plans_nothing(self):
         self.assertEqual(plan_tls({}, state()), [])
@@ -79,7 +84,7 @@ class TestRequest(unittest.TestCase):
         self.assertEqual(runs(steps), [(
             "/bin/bash", WRAPPER, "--log-info", "--challenge", "http-01",
             "--register",
-        )])
+        ), ("chmod", "a+x", f"/{CRON}")])
 
     def test_a_certificate_that_carries_the_domains_is_left_alone(self):
         found = state(tls_cert=cert("acme-blog"),
@@ -93,13 +98,14 @@ class TestRequest(unittest.TestCase):
         found = state(tls_cert=cert("acme-blog"),
                       acme_domains=domains_file(BLOG), acme_account=True,
                       now=datetime(2038, 12, 15, tzinfo=timezone.utc))
-        self.assertEqual(len(runs(plan_tls(acme(), found))), 1)
+        self.assertEqual(len(requests(plan_tls(acme(), found))), 1)
 
     def test_an_expired_or_other_certificate_is_requested_again(self):
         for name in ("acme-expired", "acme-other"):
             found = state(tls_cert=cert(name), acme_account=True,
                           acme_domains=domains_file(BLOG))
-            self.assertEqual(len(runs(plan_tls(acme(), found))), 1, name)
+            self.assertEqual(len(requests(plan_tls(acme(), found))), 1,
+                             name)
 
     def test_an_existing_account_needs_no_new_consent(self):
         found = state(acme_account=True)
@@ -263,3 +269,67 @@ class TestTurnOff(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTheRenewalJob(unittest.TestCase):
+    """keel#356: confconsole's wrapper installs the renewal job with mode
+    0644 (its auto-renew toggle, off by default), so nothing renewed the
+    certificate on a node that is not the primary of a pair. Declared
+    tls.acme.enabled: true now turns the job on, except on a replica,
+    whose certificate is the primary's (0045, section 12)."""
+
+    ON = ("chmod", "a+x", f"/{CRON}")
+
+    def carried(self, **overrides):
+        return state(tls_cert=cert("acme-blog"),
+                     acme_domains=domains_file(BLOG), **overrides)
+
+    def test_an_unchanged_certificate_turns_a_job_that_is_off_on(self):
+        steps = plan_tls(acme(), self.carried(acme_renewal_job=False))
+        self.assertEqual(runs(steps), [self.ON])
+        self.assertTrue(actions(steps)[0].summary.startswith("unchanged"))
+
+    def test_a_job_that_is_on_is_left_alone(self):
+        steps = plan_tls(acme(), self.carried(acme_renewal_job=True))
+        self.assertEqual(runs(steps), [])
+
+    def test_no_job_is_no_change_while_the_certificate_is_unchanged(self):
+        steps = plan_tls(acme(), self.carried(acme_renewal_job=None))
+        self.assertEqual(runs(steps), [])
+
+    def test_a_replica_keeps_its_job_off(self):
+        steps = plan_tls(acme(), self.carried(acme_renewal_job=False,
+                                              pair_role="replica"))
+        self.assertEqual(runs(steps), [])
+
+    def test_a_scratch_tree_changes_no_job(self):
+        steps = plan_tls(acme(), self.carried(acme_renewal_job=False,
+                                              live=False))
+        self.assertEqual(runs(steps), [])
+
+    def test_a_request_turns_on_the_job_the_wrapper_installs(self):
+        steps = plan_tls(acme(agree_tos=True), state())
+        self.assertEqual(runs(steps)[-1], self.ON)
+        self.assertEqual(runs(steps)[0][:2], ("/bin/bash", WRAPPER))
+
+    def test_a_deferred_or_fenced_run_changes_no_job(self):
+        for found in (state(acme_renewal_job=False),
+                      state(acme_renewal_job=False, init_fence=True)):
+            defer = not found.init_fence
+            steps = plan_tls(acme(agree_tos=True), found, defer=defer)
+            self.assertNotIn(self.ON, runs(steps))
+
+    def test_the_mode_of_the_job_is_observed(self):
+        import os
+        import tempfile
+        root = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, root)
+        self.assertIsNone(state_module.renewal_job(root))
+        target = os.path.join(root, CRON)
+        os.makedirs(os.path.dirname(target))
+        with open(target, "w") as fob:
+            fob.write("#!/bin/sh\n")
+        os.chmod(target, 0o644)
+        self.assertFalse(state_module.renewal_job(root))
+        os.chmod(target, 0o755)
+        self.assertTrue(state_module.renewal_job(root))
