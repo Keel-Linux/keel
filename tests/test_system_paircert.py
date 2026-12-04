@@ -259,6 +259,24 @@ class TestWhatTheNodeHolds(unittest.TestCase):
     def test_no_certificate_is_not_given(self):
         self.assertIsNone(paircert.give(self.root, NOW))
 
+    def test_why_nothing_is_given_names_a_key_of_another_certificate(self):
+        """keel#354: the reason goes in the 404 and in the giver's log"""
+        chain, _ = PKI.leaf()
+        _, other = PKI.leaf()
+        put(self.root, chain, other)
+        self.assertIsNone(paircert.give(self.root, NOW))
+        self.assertEqual(paircert.withheld(self.root, NOW),
+                         "the key does not belong to the certificate")
+
+    def test_why_nothing_is_given_when_no_certificate_is_there(self):
+        self.assertIn("no certificate and key",
+                      paircert.withheld(self.root, NOW))
+
+    def test_nothing_is_withheld_when_the_certificate_is_given(self):
+        chain, key = PKI.leaf()
+        put(self.root, chain, key)
+        self.assertIsNone(paircert.withheld(self.root, NOW))
+
 
 class TestTheChannel(Pair):
     def setUp(self):
@@ -290,6 +308,32 @@ class TestTheChannel(Pair):
         self.nodes()
         with self.assertRaisesRegex(paircert.Later, "holds no certificate"):
             paircert.ask(self.all[1], VIP, address(0))
+
+    def test_a_key_of_another_certificate_is_said_on_both_nodes(self):
+        """keel#354: the replica says the real reason, and the node with
+        the fault logs it"""
+        self.nodes()
+        chain, _ = PKI.leaf()
+        _, other = PKI.leaf()
+        put(self.all[0].root, chain, other)
+        with self.assertRaisesRegex(
+                paircert.Later,
+                "holds no certificate to give: the key does not belong to"
+                " the certificate"):
+            paircert.ask(self.all[1], VIP, address(0))
+        self.assertIn("tls/certificate secret not given to", self.text(0))
+        self.assertIn("the key does not belong to the certificate",
+                      self.text(0))
+        self.assertNotIn(other.split("\n")[1], self.text(0))
+
+    def test_a_peer_of_0_23_119_that_holds_none_is_still_understood(self):
+        here = mock.Mock()
+        here.say.side_effect = LinkError(
+            "[fd00::1]:51821 refused: this node holds no certificate that"
+            " a certificate authority issued")
+        with self.assertRaisesRegex(paircert.Later,
+                                    "holds no certificate that a CA"):
+            paircert.ask(here, VIP, PEER)
 
     def test_a_peer_with_an_older_keel_is_asked_again_later(self):
         """A keel before this change refuses the name with 400: during an

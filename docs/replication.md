@@ -79,7 +79,10 @@ database:
   when its copy is missing, self-signed, lacks a declared name, or ends
   in 30 days or less, and at most once an hour. The other member gives
   only a certificate that a certificate authority issued, that is not
-  expired, and whose key belongs to it; else 404. The replica takes it
+  expired, and whose key belongs to it; else 404 with the reason (for
+  example `the key does not belong to the certificate`), which the
+  other member also logs (`the tls/certificate secret not given to
+  ...`), and which the replica says (keel#354). The replica takes it
   only when it covers each name of `tls.acme.domains` and ends later
   than its copy. It writes `/usr/local/share/ca-certificates/cert.crt`,
   `/etc/ssl/private/cert.key` and `/etc/ssl/private/cert.pem` (with the
