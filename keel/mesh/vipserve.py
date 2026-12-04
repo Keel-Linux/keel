@@ -193,8 +193,13 @@ def shared(here: Here, message: vipmsg.Message) -> Answer:
         # valid, with its own key; never a self-signed one
         value = paircert.give(here.root, here.clock())
         if value is None:
-            raise Refusal(404, f"this node {paircert.NOT_YET} that a"
-                          " certificate authority issued")
+            # keel#354: the reason, on this node and in the answer
+            why = paircert.withheld(here.root, here.clock()) or \
+                "it changed while it was read"
+            here.err(f"vip {vip}: the {name} secret not given to"
+                     f" {message.sender}: {why}")
+            raise Refusal(404, f"this node {paircert.NOT_YET}"
+                          f"{paircert.WHY}{why}")
     elif name == anubiskey.NAME:
         # Keel-Linux/common#56: the key the primary's first start of
         # Anubis made (decision 0041, shared: true)

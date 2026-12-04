@@ -1,3 +1,17 @@
+keel (0.23.120) unstable; urgency=medium
+
+  * keel#354: a node of a pair that gives no web certificate on the
+    members' channel (decision 0045, section 12) now says why. The 404
+    carries the reason of the check (for example the key does not
+    belong to the certificate, or the certificate is self-signed), the
+    node logs it ("the tls/certificate secret not given to ..."), and
+    the replica's line says it. Before, the replica said "holds no
+    certificate that a CA issued yet" in each case, and the node with
+    the fault logged nothing. Found by the real test of keel 0.23.119.
+    The text of a 0.23.119 peer is still understood.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Fri, 04 Dec 2026 00:00:00 +0000
+
 keel (0.23.119) unstable; urgency=medium
 
   * Decision 0045, section 12 (accepted 2026-12-03): the replica of a

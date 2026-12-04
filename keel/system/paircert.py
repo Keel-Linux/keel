@@ -77,6 +77,8 @@ CHECK = "tls-certificate"
 NO_ACCOUNT_TITLE = "the certificate of the pair cannot be renewed here"
 OLDER_KEEL = "no shared secret is named"
 NOT_YET = "holds no certificate"
+# the 404 of a giver since keel#354: NOT_YET, then this, then the reason
+WHY = " to give: "
 
 
 class Later(Exception):
@@ -164,14 +166,25 @@ def _read(root: str, relative: str) -> str | None:
         return None
 
 
+def _offer(root: str, now: datetime) -> tuple[Bundle | None, str | None]:
+    chain, key = _read(root, CHAIN), _read(root, KEYFILE)
+    if not chain or not key:
+        return None, (f"no certificate and key in /{CHAIN} and /{KEYFILE}")
+    return checked(chain + key, now)
+
+
 def give(root: str, now: datetime) -> str | None:
     """What this node gives the other member: its chain and key, when a
     CA issued the certificate and it is valid; None otherwise"""
-    chain, key = _read(root, CHAIN), _read(root, KEYFILE)
-    if not chain or not key:
-        return None
-    found, _ = checked(chain + key, now)
+    found, _ = _offer(root, now)
     return found.value() if found else None
+
+
+def withheld(root: str, now: datetime) -> str | None:
+    """Why give() gives nothing, or None when it gives the certificate
+    (keel#354: the 404 and the giver's log say it)"""
+    found, why = _offer(root, now)
+    return None if found else why
 
 
 def ask(here, vip: str, at: str) -> str:
@@ -187,6 +200,10 @@ def ask(here, vip: str, at: str) -> str:
         value = json.loads(answer.decode()).get("value")
     except LinkError as e:
         if NOT_YET in str(e):
+            _, said, why = str(e).partition(NOT_YET + WHY)
+            if said and why.strip():
+                raise Later(f"the other node at {at} {NOT_YET} to give:"
+                            f" {why.strip()}") from None
             raise Later("the other node holds no certificate that a CA"
                         " issued yet") from None
         if OLDER_KEEL in str(e):
