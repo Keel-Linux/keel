@@ -1,3 +1,17 @@
+keel (0.23.121) unstable; urgency=medium
+
+  * keel#356: tls.acme.enabled true turns confconsole's renewal job on.
+    The dehydrated-wrapper installs /etc/cron.daily/confconsole-dehydrated
+    with mode 0644, which is confconsole's auto-renew toggle, off by
+    default, so run-parts never ran it, and nothing renewed the
+    certificate on a node that is not the primary of a pair. keel spec
+    apply --system now runs chmod a+x on the job after a request, and
+    when the certificate is unchanged and the job is there but off. The
+    replica of a pair keeps it off (decision 0045, section 12). Found by
+    the real test of keel 0.23.119.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Fri, 04 Dec 2026 00:00:00 +0000
+
 keel (0.23.120) unstable; urgency=medium
 
   * keel#354: a node of a pair that gives no web certificate on the

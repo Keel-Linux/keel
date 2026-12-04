@@ -281,14 +281,19 @@ made from the certificate in use, read as `inspect` reads it
 | Declared | Observed | Action |
 | --- | --- | --- |
 | `enabled: true` | a certificate a CA issued, covering every domain, more than 30 days from its end | none: `unchanged (domains, valid until ...)` |
-| `enabled: true` | self-signed, not covering a domain, or within 30 days of its end | the domains file written when it differs; on the live system, confconsole's `dehydrated-wrapper --log-info --challenge http-01`, with `--register` when no account exists |
+| `enabled: true` | self-signed, not covering a domain, or within 30 days of its end | the domains file written when it differs; on the live system, confconsole's `dehydrated-wrapper --log-info --challenge http-01`, with `--register` when no account exists, then the renewal job turned on (`chmod a+x /etc/cron.daily/confconsole-dehydrated`) |
 | `enabled: false` | a certificate a CA issued | on the live system: the renewal job disabled (`chmod a-x /etc/cron.daily/confconsole-dehydrated`), `turnkey-make-ssl-cert --default --force`, and `systemctl try-restart` of those of nginx, apache2, lighttpd, tomcat10, tomcat11 and Webmin whose unit the machine has (a missing unit makes `try-restart` exit 5) |
 | `enabled: false` | self-signed | none: `unchanged (off)` |
 | absent | anything | none |
 
 The wrapper answers the challenge, installs the certificate where every
 service reads it, keeps the previous one as `.bak` and installs the
-renewal job. Let's Encrypt is asked only when the certificate in use needs
+renewal job. It installs the job off (mode 0644): the execute bit is
+confconsole's "auto-renew" toggle, off by default. So on the live system
+`enabled: true` turns the job on, after a request, and also when the
+certificate is unchanged and the job is there but off (keel#356). Before,
+nothing renewed the certificate on a node that is not the primary of a
+pair. The replica of a pair keeps the job off (see below). Let's Encrypt is asked only when the certificate in use needs
 it, never on every run, which its rate limits require.
 
 An account is looked for with the CA the dehydrated config names (`CA=`,

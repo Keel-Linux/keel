@@ -60,6 +60,11 @@ DEFERRED = ("certificate request deferred: this run asks no outside"
 REPLICA_NOTE = ("certificate not requested: this node is the replica of its"
                 " pair, and keel database watch copies the primary's"
                 " certificate")
+# keel#356: confconsole's wrapper installs the renewal job with mode 0644,
+# its auto-renew toggle, off; declared tls.acme turns it on (the replica
+# of a pair keeps it off, keel.system.paircert)
+JOB_ON = Run(("chmod", "a+x", f"/{CRON}"),
+             "turn the renewal job on: tls.acme is enabled")
 FENCED = ("certificate request deferred: first-login setup not finished;"
           " the certificate is requested after it")
 
@@ -97,9 +102,13 @@ def request_step(acme: dict, state: SystemState, defer: bool) -> Step:
     challenge = str(acme.get("challenge") or "http-01")
     cert = in_use(state)
     if cert is not None and carries(cert, domains, state):
-        return Step(FIELD, (Note(
+        unchanged = Note(
             f"unchanged ({', '.join(domains)}, valid until"
-            f" {cert.not_after.date().isoformat()})"),))
+            f" {cert.not_after.date().isoformat()})")
+        if state.live and state.pair_role != "replica" and \
+                state.acme_renewal_job is False:
+            return Step(FIELD, (unchanged, JOB_ON))
+        return Step(FIELD, (unchanged,))
 
     actions: list[Action] = []
     wanted = f"{HEADER}\n{' '.join(domains)}\n"
@@ -126,6 +135,8 @@ def request_step(acme: dict, state: SystemState, defer: bool) -> Step:
     if not state.acme_account:
         argv += ("--register",)
     actions.append(Run(argv, f"request a certificate for {', '.join(domains)}"))
+    # the wrapper installs the job off (confconsole's auto-renew toggle)
+    actions.append(JOB_ON)
     return Step(FIELD, tuple(actions))
 
 
