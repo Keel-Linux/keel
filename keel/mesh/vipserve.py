@@ -21,8 +21,9 @@ message is (keel.mesh.etcdserve); then:
 - `pair` is the other member's pair record (keel.mesh.vippair), signed
   here too when this node's spec declares that VIP, and kept;
 - `secret` is answered with a secret the pair shares, only to the other
-  member of the pair record, fresh (keel.system.dbsecret); 404 while
-  this node holds none, and the asker tries again later.
+  member of the pair record, fresh (keel.system.dbsecret,
+  keel.system.anubiskey, keel.system.paircert); 404 while this node
+  holds none, and the asker tries again later.
 
 Nothing here applies a change under 0018's window, and nothing waits
 but a release on a database: each answer is the time of an `ip` or a
@@ -182,12 +183,19 @@ def of_the_pair(here: Here, message: vipmsg.Message, what: str) -> str:
 
 def shared(here: Here, message: vipmsg.Message) -> Answer:
     """A secret the pair shares, to the other member alone"""
-    from keel.system import anubiskey, dbsecret
+    from keel.system import anubiskey, dbsecret, paircert
     vip = of_the_pair(here, message, "ask a shared secret")
     name = message.body.get("name")
     if name not in vipmsg.SECRET_NAMES:
         raise Refusal(400, f"no shared secret is named {name!r}")
-    if name == anubiskey.NAME:
+    if name == paircert.NAME:
+        # decision 0045, section 12: only a certificate a CA issued,
+        # valid, with its own key; never a self-signed one
+        value = paircert.give(here.root, here.clock())
+        if value is None:
+            raise Refusal(404, f"this node {paircert.NOT_YET} that a"
+                          " certificate authority issued")
+    elif name == anubiskey.NAME:
         # Keel-Linux/common#56: the key the primary's first start of
         # Anubis made (decision 0041, shared: true)
         value = anubiskey.read(here.root)

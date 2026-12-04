@@ -33,6 +33,9 @@ appliance.vip:
 - **the database certificate**, renewed with a third of its life left
   (keel.system.dbtls), through the members' channel; a renewal that
   cannot be had is alerted;
+- **the web certificate** of the pair (decision 0045, section 12): the
+  replica takes a copy of the primary's on the members' channel, and the
+  renewal job runs on the primary only (keel.system.paircert);
 - **the role**, followed again when the server does not match the VIP's:
   a node whose VIP says replica and that replicates from nobody, with no
   divergence recorded (an old primary that came back while the holder
@@ -183,6 +186,11 @@ def watch(root: str, spec: str, out: Callable[[str], None],
         dbfollow.follow(root, spec, False, found)
         if found.problem:
             code = exits.APPLY_FAILED
+    from keel.system import paircert
+    # the certificate of the pair on the replica, the renewal job on the
+    # primary only (decision 0045, section 12)
+    if not paircert.follow(root, doc, spec, pair, out, err):
+        code = exits.APPLY_FAILED
     from keel.system import filesync_watch
     # one alert per change of the set of counts, and one when every
     # folder is clean again (0050's amendment, point 8)

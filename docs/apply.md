@@ -332,6 +332,14 @@ waits on the console. Thus a `keel-init` over SSH while that screen is
 open also gets the certificate (keel#327). With no `tls.acme`, or a certificate that
 already carries the domains, nothing is asked.
 
+On the replica of a pair (the VIP's role from its newest claim) nothing
+is requested, and the line says `certificate not requested: this node is
+the replica of its pair, and keel database watch copies the primary's
+certificate`. The challenge reaches only the primary, and each failed
+validation counts in the limit of the CA. See
+[docs/replication.md](replication.md), "The web certificate comes from
+the pair too" (decision 0045, section 12).
+
 Refused, with the reason, and the run fails: `dns-01` (a DNS provider and
 its credentials have no field in the spec yet), no Let's Encrypt account
 on the machine and no `agree_tos: true` (registering accepts the terms of

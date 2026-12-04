@@ -69,6 +69,35 @@ database:
   apply starts nothing for Anubis, says why, and a later apply asks
   again. An answer that is no key refuses the step. A key that is there
   is never replaced.
+- **The web certificate comes from the pair too** (decision 0045,
+  section 12, accepted). An ACME `http-01` challenge reaches only the
+  node that DNS gives, the primary, so the replica cannot get a
+  certificate of its own. `keel database watch` on the replica (the
+  VIP's role from its newest claim, so after a move the old primary
+  asks) with `tls.acme` enabled asks the other member for its chain and
+  key with the signed `secret` message `tls/certificate`. It asks only
+  when its copy is missing, self-signed, lacks a declared name, or ends
+  in 30 days or less, and at most once an hour. The other member gives
+  only a certificate that a certificate authority issued, that is not
+  expired, and whose key belongs to it; else 404. The replica takes it
+  only when it covers each name of `tls.acme.domains` and ends later
+  than its copy. It writes `/usr/local/share/ca-certificates/cert.crt`,
+  `/etc/ssl/private/cert.key` and `/etc/ssl/private/cert.pem` (with the
+  local DH parameters), as confconsole's deploy hook does, each through
+  a temporary file with the owner and mode of the old file, then
+  reloads the web servers. The key goes on no command line and in no
+  log. A peer with an older keel answers 400; the replica asks again
+  later, and the watch does not fail.
+- **The renewal job runs on the primary only.** On the replica, the
+  watch turns `/etc/cron.daily/confconsole-dehydrated` off (`chmod
+  a-x`), and `keel spec apply` requests no certificate there: it says
+  `certificate not requested: this node is the replica of its pair`.
+  On the primary with `tls.acme` enabled, the watch turns the job on,
+  and copies it from confconsole when it is not there. A node that was
+  a replica has no ACME account: when its certificate ends in 30 days
+  or less and no account is there, the watch alerts once (check
+  `tls-certificate`). Set `tls.acme.agree_tos: true` and run `keel spec
+  apply --system` on that node.
 - **Clients connect to the VIP**, the embedded WordPress of 0047 among
   them later. The VIP is never on the replica.
 - **Both nodes carry the same drop-in**, whatever their role:

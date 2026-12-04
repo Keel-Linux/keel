@@ -89,6 +89,9 @@ class SystemState:
     acme_domains: File | None = None
     acme_account: bool = False
     acme_wrapper: bool = False
+    # the VIP's role here, from the newest claim (keel.system.dbpair); a
+    # replica gets its certificate from the primary (0045, section 12)
+    pair_role: str | None = None
     init_fence: bool = False
     now: datetime | None = None
     service_units: frozenset[str] = frozenset()
@@ -144,6 +147,7 @@ def observe(root: str, doc: dict, start: bool = False,
         acme_domains=tree.read(paths.DEHYDRATED_DOMAINS),
         acme_account=acme_account(tree),
         acme_wrapper=tree.exists(ACME_WRAPPER),
+        pair_role=pair_role(root, doc),
         init_fence=init_fence_up(live),
         now=datetime.now(timezone.utc),
         service_units=frozenset(
@@ -182,6 +186,16 @@ def account_hash(ca_url: str) -> str:
     """dehydrated's name for a CA's account: `echo "$CA" | urlbase64`"""
     encoded = base64.b64encode(f"{ca_url}\n".encode()).decode()
     return encoded.rstrip("=").replace("+", "-").replace("/", "_")
+
+
+def pair_role(root: str, doc: dict) -> str | None:
+    """The VIP's role on this node, or None: no VIP, or no claim yet"""
+    from keel.system import dbpair
+    try:
+        found = dbpair.observe_pair(root, doc)
+    except (ValueError, OSError):
+        return None
+    return found.role if found is not None else None
 
 
 def acme_account(tree: Tree) -> bool:

@@ -29,6 +29,11 @@ would get its 404 for the challenge and count a failed validation: the
 request is deferred with a note, and keel-certificate.service requests it
 when the fence stops for good (keel#320). A refusal is still said first.
 
+On the replica of a pair (the VIP's role from its newest claim) nothing
+is requested: the challenge reaches only the primary, and each failed
+validation counts in the limit of the CA. keel database watch copies the
+primary's certificate there (keel.system.paircert, decision 0045).
+
 `enabled: false`, stated, over a certificate that a CA issued goes back
 to the self-signed certificate the machine makes for itself, disables the
 renewal job and restarts the services that read it. Absent is not false:
@@ -51,6 +56,10 @@ HEADER = "# written by keel apply --system"
 DEFERRED = ("certificate request deferred: this run asks no outside"
             " service; the next apply --system requests it")
 # keel-certificate.service requests it when the fence stops for good
+# an http-01 challenge reaches the primary only (decision 0045, section 12)
+REPLICA_NOTE = ("certificate not requested: this node is the replica of its"
+                " pair, and keel database watch copies the primary's"
+                " certificate")
 FENCED = ("certificate request deferred: first-login setup not finished;"
           " the certificate is requested after it")
 
@@ -106,6 +115,8 @@ def request_step(acme: dict, state: SystemState, defer: bool) -> Step:
             "certificate not requested: not the live system")))
     if defer:
         return Step(FIELD, (*actions, Note(DEFERRED)))
+    if state.pair_role == "replica":
+        return Step(FIELD, (*actions, Note(REPLICA_NOTE)))
     refusal = why_not(acme, challenge, state)
     if refusal is not None:
         return Step(FIELD, (*actions, Refuse(refusal)))
