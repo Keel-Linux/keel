@@ -54,7 +54,7 @@ from keel.network.marker import path as rooted
 UNIT = "keel-vip-control"
 CREDENTIALS = 3
 OPS = ("facts", "held", "take", "sign", "hold", "carry", "drop", "carried",
-       "bounded", "doubt")
+       "bounded", "doubt", "stopped")
 
 
 def unit_name(root: str) -> str:
@@ -164,6 +164,10 @@ def answered(ops: Ops, data: bytes) -> dict:
         if op == "doubt":
             ops.doubt(str(found["vip"]), bool(found["on"]))
             return {"ok": None}
+        if op == "stopped":
+            ops.stopped(str(found["vip"]), int(found["epoch"]),
+                        str(found["lease"])[:64])
+            return {"ok": None}
         return {"ok": ops.carried(str(found["vip"]))}
     except (ValueError, KeyError, TypeError, AttributeError,
             binascii.Error, ProtocolError, VipError, NodeError,
@@ -232,6 +236,9 @@ class Remote(Ops):
 
     def doubt(self, vip: str, on: bool) -> None:
         self.ask("doubt", vip=vip, on=on)
+
+    def stopped(self, vip: str, epoch: int, lease: str) -> None:
+        self.ask("stopped", vip=vip, epoch=epoch, lease=lease)
 
     def carried(self, vip: str) -> bool | None:
         return self.ask("carried", vip=vip)

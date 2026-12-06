@@ -38,6 +38,9 @@ appliance.vip:
   renewal job runs on the primary only (keel.system.paircert);
 - **the token of the check address** (decision 0045, section 10 A): the
   primary makes it, the replica copies it (keel.system.pairtoken);
+- **the stop of a claim by the holder's statement** (keel#368): the alert
+  of keel.system.dbstopped, once for the epoch and lease of the mark, when
+  the follow did not send it;
 - **the role**, followed again when the server does not match the VIP's:
   a node whose VIP says replica and that replicates from nobody, with no
   divergence recorded (an old primary that came back while the holder
@@ -169,8 +172,11 @@ def watch(root: str, spec: str, out: Callable[[str], None],
             " to watch")
         return exits.OK
     code = exits.OK
-    from keel.system import filefollow, filesync
+    from keel.system import dbstopped, filefollow, filesync
     from keel.system.dbstate import declared_server
+    # the alert of keel#368, again for a mark that came while the follow
+    # ran, or one that no channel took
+    dbstopped.alert(root, doc, err)
     if declared_server(doc):
         reading = semi_sync(root, pair, out, err)
         if not certificate(root, doc, spec, pair, out, err):

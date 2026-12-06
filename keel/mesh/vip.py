@@ -355,6 +355,91 @@ def mark_unconfirmed(root: str, vip: str, on: bool) -> bool:
     return True
 
 
+# the stop of a claim by the holder's statement that it commits alone
+# (keel#368): the controller of the other member marks, through its root
+# half, that the lease of the holder's claim is gone and that the
+# statement stopped its claim (keel.mesh.vipalone). The pair then has no
+# writable server until the old holder returns or the operator runs keel
+# database promote --old-primary-gone. Neither half of keel-vip.service
+# can reach the monitor's channels, so keel database follow, which
+# keel-database-follow.path starts at the mark, sends one alert for the
+# epoch and lease of the mark (keel.system.dbstopped)
+STOPPED_SUFFIX = ".stopped"
+STOPPED_LEASE = "lease="
+
+
+def stopped_file(vip: str) -> str:
+    return f"{DIR}/{address(vip)}{STOPPED_SUFFIX}"
+
+
+def stopped_text(epoch: int, lease: str) -> str:
+    return (f"keel vip control: the lease of epoch {epoch} is gone, and its"
+            f" holder stated that it commits alone: no claim\n"
+            f"{GONE_EPOCH}{epoch}\n{STOPPED_LEASE}{lease}\n")
+
+
+def mark_stopped(root: str, vip: str, epoch: int, lease: str) -> bool:
+    """The mark written; whether anything changed. The same mark again
+    writes nothing, so the follow runs once for it. ValueError for what
+    is not a VIP"""
+    relative = stopped_file(vip)
+    text = stopped_text(epoch, lease)
+    try:
+        with open(path(root, relative)) as fob:
+            if fob.read() == text:
+                return False
+    except FileNotFoundError:
+        pass
+    ensure(root)
+    write_private(root, relative, text)
+    return True
+
+
+def stopped_note(root: str, vip: str) -> tuple[int, str] | None:
+    """The epoch and lease of the mark, or None for none or one that
+    cannot be read"""
+    try:
+        with open(path(root, stopped_file(vip))) as fob:
+            text = fob.read()
+    except (OSError, ValueError):
+        return None
+    epoch, lease = gone_epoch(text), None
+    for line in text.splitlines():
+        if line.startswith(STOPPED_LEASE):
+            lease = line[len(STOPPED_LEASE):]
+    if epoch is None or epoch < 0 or not lease:
+        return None
+    return epoch, lease
+
+
+def unmark_stopped(root: str, vip: str) -> None:
+    try:
+        os.remove(path(root, stopped_file(vip)))
+    except (FileNotFoundError, ValueError):
+        pass
+
+
+def signature(root: str) -> tuple:
+    """What the VIP's state directory holds, its lock aside: names and
+    contents. keel database follow runs again when it changed during a
+    run (keel#370: a mark written while the unit was active started no
+    run). A file written again with the same text is no change"""
+    found = []
+    try:
+        names = sorted(os.listdir(path(root, DIR)))
+    except (FileNotFoundError, ValueError):
+        return ()
+    for name in names:
+        if f"{DIR}/{name}" == LOCK:
+            continue
+        try:
+            with open(path(root, f"{DIR}/{name}"), "rb") as fob:
+                found.append((name, fob.read()))
+        except (OSError, ValueError):
+            found.append((name, None))
+    return tuple(found)
+
+
 def state_gone(root: str, expired: int, epoch: int) -> None:
     """The controller's statement, written before the claim it is for"""
     ensure(root)

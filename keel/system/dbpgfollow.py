@@ -151,13 +151,47 @@ def _unproven(root: str, state: DatabaseState, found, runner) -> None:
               " it is seeded from the holder once the VIP decides")
 
 
+DOUBT_NOT_PROMOTED = (
+    "not promoted: the lease of {vip} has had no renewal the majority"
+    " confirmed, so this node may be cut off, and a holder in doubt takes"
+    " no write; keel database follow tries again once a renewal is"
+    " confirmed (keel#370)"
+)
+DOUBT_NOT_ALONE = (
+    "does not commit alone: the lease of {vip} has had no renewal the"
+    " majority confirmed, so its commits wait for a standby; keel database"
+    " follow tries again once a renewal is confirmed (keel#370)"
+)
+
+
+def _ready_to_promote(root: str, vip: str, found, runner) -> bool:
+    """Just before a promotion (keel#370): the doubt read again, since
+    the follow may have started before the mark; and the pair's
+    synchronous line back when an earlier claim or fallback left the
+    drop-in empty, so the promoted server acknowledges no write before
+    _alone wrote the statement to etcd"""
+    if vipstate.unconfirmed(root, vip):
+        found.fail(DOUBT_NOT_PROMOTED.format(vip=vip))
+        return False
+    from keel.system import dbpgalone
+    if dbpgalone.asynchronous(root):
+        problem, _ = synchronous_again(root, runner)
+        if problem:
+            found.fail(problem)
+            return False
+    return True
+
+
 def _primary(root: str, state: DatabaseState, found, runner,
              alone: bool = False) -> None:
     """The holder: recovery ended, replicating from nobody"""
+    vip = state.pair.vip
     if state.reading.role.value == REPLICA and _fenced(root, state):
         why = _fenced_may_write(root, alone)
         if why is None:
             found.fail(FENCED_REFUSED)
+            return
+        if not _ready_to_promote(root, vip, found, runner):
             return
         action = PromoteReplica(DRAIN_TIMEOUT, engine="postgresql")
         problem = dbpgpromote.promote(root, action, runner, drain=False)
@@ -168,6 +202,8 @@ def _primary(root: str, state: DatabaseState, found, runner,
                   f" fenced standby that follows nobody, and {why}; it"
                   " takes writes")
     elif state.reading.role.value == REPLICA:
+        if not _ready_to_promote(root, vip, found, runner):
+            return
         action = PromoteReplica(DRAIN_TIMEOUT, engine="postgresql")
         problem = dbpgpromote.promote(root, action, runner, say=found.say)
         if problem:
@@ -408,6 +444,12 @@ def _alone(root: str, vip: str, alone: bool, found, runner) -> None:
             # a drop-in left empty by an earlier claim: commits wait again
             synchronous_again(root, runner)
             found.fail(NOT_ALONE.format(problem=problem))
+            return
+        if vipstate.unconfirmed(root, vip):
+            # the doubt came during the run (keel#370): the statement
+            # stands, and the other member does not claim; commits wait
+            synchronous_again(root, runner)
+            found.fail(DOUBT_NOT_ALONE.format(vip=vip))
             return
         problem = commit_alone(root, runner)
         if problem:

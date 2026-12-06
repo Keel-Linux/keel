@@ -43,9 +43,9 @@ from datetime import datetime
 
 from keel import exits
 from keel.mesh import etcd, etcdstate, signing, vipetcd, vipmsg, vipnet
-from keel.mesh import vipnode, vippair, vipreserve
+from keel.mesh import vipalone, vipnode, vippair, vipreserve
 from keel.mesh import vip as vipstate
-from keel.mesh.etcdclient import EtcdError
+from keel.mesh.etcdclient import EtcdError, absent, modified
 from keel.mesh.memberlink import LinkError
 from keel.mesh.node import NodeError
 from keel.mesh.protocol import ProtocolError
@@ -548,7 +548,12 @@ def promoted_etcd(here: Here, vip: str, gone: bool,
             vipnode.current(here, vip).holds(own):
         out(f"this node holds {vip} already, at epoch {holder.epoch}")
         return exits.OK
+    extra: list[dict] = []
     if holder is not None and not same_key(holder.holder, own):
+        refused, extra = alone_refusal(here, vip, now, gone)
+        if refused:
+            out(refused)
+            return exits.MESH_REFUSED
         epoch = max(now.epoch.epoch if now.epoch else 0, holder.epoch) + 1
         why = asked_release(here, vip, holder, epoch, out)
         if why and not gone:
@@ -560,7 +565,7 @@ def promoted_etcd(here: Here, vip: str, gone: bool,
             # it dropped the address first and revoked its own lease; the
             # compare-and-swap is on the counter alone: claimed at once
             # (keel#138), on the counter read before the release
-            return claimed_etcd(here, vip, now, own, out)
+            return claimed_etcd(here, vip, now, own, out, extra)
         out(f"the primary at {holder.address} did not answer ({why});"
             " --old-primary-gone: it will drop the VIP when it learns the"
             " newer claim")
@@ -573,19 +578,55 @@ def promoted_etcd(here: Here, vip: str, gone: bool,
             return exits.MESH_REFUSED
         if now.epoch is not None and same_key(now.epoch.holder, own):
             return raced(here, vip, own, out)
-    return claimed_etcd(here, vip, now, own, out)
+    return claimed_etcd(here, vip, now, own, out, extra)
+
+
+ALONE_REFUSED = (
+    "refused: the primary of {vip} stated in etcd that it commits alone,"
+    " so this node may lack writes that it acknowledged, and a move now"
+    " discards them (decision 0054, amendment of 2026-12-06). Nothing was"
+    " changed. Wait until its standby streams again: the statement goes"
+    " once the standby has every write (keel database status). Only when"
+    " that node is lost for good, run keel database promote"
+    " --old-primary-gone here: the writes that only it acknowledged are"
+    " then lost"
+)
+
+
+def alone_refusal(here: Here, vip: str, now: vipetcd.Seen, gone: bool
+                  ) -> tuple[str, list[dict]]:
+    """A planned promote and the holder's statement that it commits
+    alone (keel#368): why it is refused, or the comparison of the
+    statement as read for the claim's transaction, so a statement
+    written after this read fails the claim. With --old-primary-gone the
+    operator takes that loss: no refusal and no comparison. A statement
+    that cannot be read refuses: nothing proves there is none"""
+    if gone:
+        return "", []
+    key = vipalone.key(here.mesh_id(), vip)
+    try:
+        statement, revision = vipalone.stated(here.local(), here.mesh_id(),
+                                              vip)
+    except EtcdError as e:
+        return (f"refused: etcd did not say whether the primary commits"
+                f" alone ({e}). Nothing was changed"), []
+    if vipalone.stops(statement, now.epoch.raw if now.epoch else None):
+        return ALONE_REFUSED.format(vip=vip), []
+    return "", [modified(key, revision) if revision else absent(key)]
 
 
 def claimed_etcd(here: Here, vip: str, now: vipetcd.Seen, own: str,
-                 out: Callable[[str], None]) -> int:
+                 out: Callable[[str], None],
+                 extra: list[dict] | None = None) -> int:
     """The claim by compare-and-swap on the counter read in `now`, the
-    address carried, the peers told"""
+    address carried, the peers told; `extra` more comparisons for its
+    transaction (the holder's statement as read, keel#368)"""
     try:
         made = vipetcd.claim(
             here.local(), here.mesh_id(), vip, now,
             vipnode.current(here, vip).epoch,
             lambda which, epoch, lease: vipnode.signed_claim(
-                here, which, epoch, lease), here.monotonic)
+                here, which, epoch, lease), here.monotonic, extra or None)
     except EtcdError as e:
         out(f"etcd did not take the claim: {e}")
         return exits.APPLY_FAILED

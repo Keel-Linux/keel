@@ -497,6 +497,24 @@ class Ops:
     def bounded(self, vip: str) -> bool | None:
         return vipnet.bounded(self.here.iface(), vip, self.here.node.output)
 
+    def stopped(self, vip: str, epoch: int, lease: str) -> None:
+        """The mark that the holder's statement stopped this node's claim
+        (keel#368), for keel database follow's alert: only for this
+        node's own VIP, while the claim it holds is the other node's, at
+        `epoch`, on `lease`. Checked here, never trusted from the
+        controller"""
+        if vipstate.address(vip) != self.facts().vip:
+            raise VipError(f"{vip} is not this node's appliance.vip")
+        held = vipnode.current(self.here, vip)
+        if held.claim is None or held.epoch != epoch or \
+                same_key(held.claim.holder, self.here.own_key()) or \
+                held.claim.lease != lease:
+            raise VipError(f"the claim held of {vip} is not the other"
+                           f" node's claim of epoch {epoch} on that lease")
+        if vipstate.mark_stopped(self.here.root, vip, epoch, lease):
+            self.here.err(f"vip {vip}: the stop of the claim is marked:"
+                          " keel database follow sends the alert (keel#368)")
+
 
 class Controller:
     """Renew, carry, follow and fail over; `ops` is the root half,
@@ -715,6 +733,13 @@ class Controller:
                 self.stopped[vip] = lease
                 self.err(vipalone.STOPPED_SAID.format(vip=vip,
                                                       epoch=held.epoch))
+                try:
+                    self.ops.stopped(vip, held.epoch, lease)
+                except FAILURES as e:
+                    # an older root half, or a mark that cannot be
+                    # written: said, and the claim stays stopped
+                    self.err(f"vip {vip}: the stop is not marked for the"
+                             f" alert: {e}")
             return
         self.stopped.pop(vip, None)
         # the statement as read: one written after this read fails the

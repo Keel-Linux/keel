@@ -533,6 +533,40 @@ it is missing, and when they cannot, the synchronous line comes back and
 the commits wait
 (`keel.mesh.vipalone`, `keel.system.dbpgalone`).
 
+**The alert (keel#368).** When the statement stops its claim, the other
+member's controller marks the stop in the VIP's state directory
+(`/var/lib/keel/vip/<vip>.stopped`, with the epoch and the lease of the
+holder's claim), through its root half. Neither half of keel-vip.service
+can reach the monitor's channels, so `keel database follow`, which
+keel-database-follow.path starts at the mark, sends one alert through
+the monitor's channels (check `database-pair-stopped`), before its lock
+and before any ask of the holder. The alert names the case (decision
+0045, section 11, limit 2) and the command for the operator: `keel
+database promote --old-primary-gone` on this node, only when the old
+holder is lost for good. It goes once for each epoch and lease
+(`/var/lib/keel/database/stopped-alerted`); `keel database watch` sends
+it when no channel took it, or when the mark came while the follow ran.
+The node never claims by itself.
+
+**A planned promote (keel#368).** `keel vip promote` and `keel database
+promote` without `--old-primary-gone` refuse, and change nothing, while
+the statement holds the counter's claim: the move would discard the
+writes that the holder acknowledged alone. A statement that cannot be
+read refuses too. Otherwise the claim's transaction compares the
+statement's revision as read, so a statement written after the read
+fails the claim. With `--old-primary-gone` the operator takes that loss.
+
+**The doubt before a promotion (keel#370).** A follow can start before
+the doubt mark. Just before it promotes a standby (with or without a
+drain), and again just before the holder commits alone, the follow reads
+the mark again, and refuses while it is there. Before a promotion it
+also writes the pair's synchronous line back when an earlier claim or
+fallback left it empty, so the promoted server acknowledges no write
+until etcd holds its statement. keel-database-follow.path starts no run
+for a change that comes while the unit is active, so `keel database
+follow` runs again, at most twice, when the VIP's state directory
+changed during a run.
+
 ### The margin between the two holders (keel#126)
 
 etcd gives a lease's time to live in whole seconds, rounded down. A

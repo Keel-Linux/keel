@@ -1940,3 +1940,87 @@ class TestTheFileFlip(FollowTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTheFollowAgain(unittest.TestCase):
+    """keel#370: a mark of the doubt written while the follow ran started
+    no run (the path unit was active); the next came 30 s later. keel
+    database follow now runs again when the VIP's state changed during a
+    run, a bounded number of times"""
+
+    def setUp(self):
+        import tempfile
+        self.root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.root, "var/lib/keel/vip"))
+        self.runs = 0
+
+    def write(self, name: str, text: str) -> None:
+        with open(os.path.join(self.root, "var/lib/keel/vip", name),
+                  "w") as fob:
+            fob.write(text)
+
+    def once(self, change):
+        def run(root, spec, confirmed, found):
+            self.runs += 1
+            change(self.runs, found)
+        return run
+
+    def test_a_quiet_run_is_one_run(self):
+        found = dbfollow.Followed()
+        dbfollow.follow_settled(self.root, "spec", False, found,
+                                self.once(lambda n, f: self.write(
+                                    "lock", str(n))))
+        self.assertEqual(self.runs, 1)
+
+    def test_a_change_during_the_run_runs_it_again(self):
+        def change(n, found):
+            if n == 1:
+                self.write("x.unconfirmed", "doubt")
+                found.fail("first")
+        found = dbfollow.Followed()
+        dbfollow.follow_settled(self.root, "spec", False, found,
+                                self.once(change))
+        self.assertEqual(self.runs, 2)
+        self.assertIsNone(found.problem)
+        self.assertTrue(any("following again" in one for one in found.lines))
+
+    def test_the_runs_are_bounded(self):
+        found = dbfollow.Followed()
+        dbfollow.follow_settled(self.root, "spec", False, found,
+                                self.once(lambda n, f: self.write(
+                                    "x.json", str(n))))
+        self.assertEqual(self.runs, dbfollow.AGAIN + 1)
+
+    def test_the_same_text_written_again_is_no_change(self):
+        self.write("x.json", "same")
+        found = dbfollow.Followed()
+        dbfollow.follow_settled(self.root, "spec", False, found,
+                                self.once(lambda n, f: self.write(
+                                    "x.json", "same")))
+        self.assertEqual(self.runs, 1)
+
+    def test_no_state_directory_is_one_run(self):
+        import shutil
+        shutil.rmtree(os.path.join(self.root, "var"))
+        found = dbfollow.Followed()
+        dbfollow.follow_settled(self.root, "spec", False, found,
+                                self.once(lambda n, f: None))
+        self.assertEqual(self.runs, 1)
+
+    def test_an_unreadable_file_still_counts(self):
+        os.makedirs(os.path.join(self.root, "var/lib/keel/vip/sub"))
+        self.assertIn(("sub", None), vipstate_signature(self.root))
+
+    def test_an_alert_that_fails_is_said(self):
+        found = dbfollow.Followed()
+        with mock.patch("keel.system.dbstopped.alert",
+                        side_effect=OSError(13, "Permission denied")):
+            dbfollow._alert_stopped(self.root, "/nonexistent/spec", found)
+        self.assertTrue(any("no alert" in one for one in found.lines),
+                        found.lines)
+
+
+def vipstate_signature(root):
+    from keel.mesh import vip as vipstate
+    return vipstate.signature(root)
+
