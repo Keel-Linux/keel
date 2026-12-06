@@ -1,3 +1,50 @@
+keel (0.23.125) unstable; urgency=medium
+
+  * keel#366: a PostgreSQL holder that commits with no standby (after
+    keel database promote --old-primary-gone, the expired lease of the
+    old primary, the take-back of keel#360, or the fallback of keel
+    database watch) acknowledged writes that the other member may lack.
+    Cut off, its lease ended, and the other member could claim; the old
+    holder's rejoin then discarded those writes. Now the holder writes a
+    statement to etcd before it empties its synchronous line, in one
+    transaction on the counter's revision with its own claim in it. The
+    other member's controller does not claim on the end of the lease
+    while the statement holds the counter's claim (decision 0045, section
+    11, limit 2), and its claim's transaction compares the statement's
+    revision as read. The old holder takes the VIP back when it returns.
+    A holder that cannot write the statement (cut off from the majority)
+    does not commit alone, and the watch does not fall back. The holder
+    removes the statement once its standby is synchronous again and
+    flushed what the holder had written then, in the same run when that
+    takes less than 10 s.
+  * keel#366: a PostgreSQL holder that commits with no standby is now
+    stopped at the doubt of its lease (keel#195), as the first step of
+    keel database follow, before its lock and before any ask of the
+    other member. In the real test of keel#360 the follow of the doubt
+    took 13 s and missed the release, and the server took local writes
+    for 57 s into the cut. The watch also has follow run when it finds
+    such a holder running in doubt.
+  * keel#366: a MariaDB holder in doubt is now made read only, with its
+    clients ended, as the first step of keel database follow too, before
+    its lock and before any ask of the other member, so the fence comes
+    before the dump thread to a cut replica ends (about 12.6 s).
+  * keel#366: a holder that commits alone with a new claim (the take-back
+    after a fallback, the claim after a revoked lease) writes the
+    statement of the new claim at the next follow or watch; when it
+    cannot, its synchronous line comes back and its commits wait.
+  * keel#364: the estimate of the rejoin was asked of a holder that was
+    still a standby (it took its VIP back and was promoted seconds
+    later). With no estimate, keel rewound by default: 3343.6 s, where
+    the reseed was estimated at 107 MB. Now a holder that is not
+    promoted yet, or does not answer, makes the run fail and ask again;
+    the default rewind stays only for an older holder that lacks the
+    grants. Each choice is said, with its numbers.
+  * keel#365: the line "commits alone" names its real reason: the
+    operator's flag, the expired lease of the old primary, or the
+    take-back.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Sun, 06 Dec 2026 20:00:00 +0000
+
 keel (0.23.124) unstable; urgency=medium
 
   * keel#360, a follow-up of 0.23.123: a read of etcd that fails no

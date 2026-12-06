@@ -17,7 +17,11 @@ rejoin and takes the cheaper one:
 
 A rewind that is expected to take CHEAP_S or less is taken at once: it
 keeps the data, and the cost is small. When keel cannot make the estimate
-(an older holder lacks the grants), it rewinds, as before.
+(an older holder lacks the grants), it rewinds, as before. When the
+reason passes (the holder is not promoted yet, or does not answer), the
+follow asks again and rewinds nothing (keel#364: an estimate asked of a
+holder that was promoted seconds later gave a rewind of 56 minutes where
+the reseed was estimated at 107 MB). Each choice is said.
 """
 
 import re
@@ -45,6 +49,14 @@ SPEED_SQL = (
     "SELECT length(pg_read_binary_file('pg_wal/{name}', 0, {size}, true))"
 )
 REPLAY_SQL = "SELECT pg_last_wal_replay_lsn()"
+
+
+class NoEstimate(NamedTuple):
+    """Why no estimate was made; `wait` when the reason passes, so the
+    follow asks again and rewinds nothing"""
+
+    why: str
+    wait: bool = False
 
 
 class Estimate(NamedTuple):
@@ -117,17 +129,17 @@ def choose(rewind: int, reseed: int, speed: float | None) -> str:
 
 def measure(root: str, host: str, port: int, password: str, tls: str,
             own: int, theirs: str, runner=subprocess.run
-            ) -> Estimate | None:
-    """The estimate, asked of the holder as the replication role; None
-    when it cannot be made"""
+            ) -> Estimate | NoEstimate:
+    """The estimate, asked of the holder as the replication role, or
+    why it cannot be made"""
     try:
         with spool(root) as directory:
             pgpass = dbpgseed.write_pgpass(directory, host, port, password)
             conn = dbpgseed.conninfo(host, port, pgpass, tls)
             return _measure(conn, own, theirs, runner, pgpass, host, port,
                             tls)
-    except (OSError, ValueError):
-        return None
+    except (OSError, ValueError) as e:
+        return NoEstimate(f"the estimate could not be made here ({e})")
 
 
 def _ask(conn: str, sql: str, runner) -> str | None:
@@ -139,18 +151,23 @@ def _ask(conn: str, sql: str, runner) -> str | None:
 
 
 def _measure(conn, own, theirs, runner, pgpass, host, port, tls):
+    # the holder first: a standby, or no answer, is a reason that passes
+    found, problem = dbpgseed._probe(pgpass, host, port, runner, tls)
+    if problem:
+        return NoEstimate(problem, wait=True)
     history = _ask(conn, HISTORY_SQL.format(
         name="%08X" % int(theirs)), runner)
     listing = _ask(conn, WAL_SQL, runner)
     if history is None or listing is None:
-        return None
+        return NoEstimate("the holder did not give its WAL files (an older"
+                          " holder lacks the grants)")
     fork = fork_lsn(history, own)
     files = parse_wal(listing)
-    if fork is None or not files:
-        return None
-    found, problem = dbpgseed._probe(pgpass, host, port, runner, tls)
-    if problem:
-        return None
+    if fork is None:
+        return NoEstimate(f"the holder's history does not name timeline"
+                          f" {own}")
+    if not files:
+        return NoEstimate("the holder listed no WAL file")
     wal = wal_bytes(files, fork)
     replay = _ask_local(runner)
     changed = max(0, replay - fork) if replay is not None else 0

@@ -18,7 +18,7 @@ from vip_helpers import VIP, address
 
 from keel.mesh import vip as vipstate
 from keel.mesh import vipnode
-from keel.system import dbfollow, dbpgfollow, dbpgrewind, dbpostgres
+from keel.system import dbfollow, dbpgcost, dbpgfollow, dbpgrewind, dbpostgres
 
 ON = "on\toff\ton\n"
 CHECKSUMS = "off\ton\ton\n"
@@ -204,10 +204,24 @@ class TestTheRewind(FollowTestCase):
         self.assertFalse(dbpgrewind._wait_alerted("/nonexistent"))
 
     def test_a_holder_that_the_probe_cannot_ask_keeps_the_fallback(self):
-        server, found, alerted = self.follow_old_primary(
-            old_primary(probe_fails=True))
+        # the estimate made without the probe (an older holder), then
+        # the rewind's own probe fails
+        with mock.patch("keel.system.dbpgcost.measure",
+                        return_value=dbpgcost.NoEstimate("grants")):
+            server, found, alerted = self.follow_old_primary(
+                old_primary(probe_fails=True))
         self.assertIn("diverged", found.problem)
         self.assertIn("no pg_rewind", " ".join(found.lines))
+        self.assertNotIn(["systemctl", "stop", UNIT], server.argv)
+
+    def test_a_holder_that_does_not_answer_is_asked_again(self):
+        """keel#364: no estimate because the holder does not answer is
+        a reason that passes: nothing is recorded, and the unit asks
+        again"""
+        server, found, alerted = self.follow_old_primary(
+            old_primary(probe_fails=True))
+        self.assertIn("did not answer", found.problem)
+        self.assertIsNone(dbfollow.diverged(self.all[1].root))
         self.assertNotIn(["systemctl", "stop", UNIT], server.argv)
 
     def test_a_run_that_fails_before_the_copy_leaves_the_node_as_it_was(self):

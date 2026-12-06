@@ -179,7 +179,7 @@ def _primary(root: str, state: DatabaseState, found, runner,
         found.say("unchanged (the primary, writable)")
     _ensure_slot(found, runner)
     if found.problem is None:
-        _alone(root, alone, found, runner)
+        _alone(root, state.pair.vip, alone, found, runner)
         _ensure_grants(found, runner)
     _forget_divergence(root)
 
@@ -280,11 +280,25 @@ STREAMING_SQL = (
     "SELECT count(*) FROM pg_stat_replication"
     " WHERE application_name = 'keel' AND state = 'streaming'"
 )
-ALONE_SAID = (
-    "commits alone: keel database promote --old-primary-gone says the old"
-    " primary is gone, so this primary takes commits with no standby"
-    " (synchronous_standby_names empty, reloaded) until a standby"
+ALONE_TEXT = (
+    "commits alone: {reason}, so this primary takes commits with no"
+    " standby (synchronous_standby_names empty, reloaded) until a standby"
     " streams again (0054)"
+)
+# why the holder commits alone: each statement names its own (keel#365)
+OPERATOR_REASON = ("keel database promote --old-primary-gone says the old"
+                   " primary is gone")
+EXPIRED_REASON = ("the lease of the old primary expired at its due time,"
+                  " so the old primary is gone (keel#165)")
+TAKEN_BACK_REASON = ("the VIP controller took this node's own claim back:"
+                     " no node claimed after it, so it holds every write"
+                     " (keel#360)")
+ALONE_SAID = ALONE_TEXT.format(reason=OPERATOR_REASON)
+NOT_ALONE = (
+    "does not commit alone: the statement that it does could not be"
+    " written to etcd ({problem}), so the other member could claim and"
+    " discard its writes; its commits wait for a standby, and keel"
+    " database follow tries again (keel#366)"
 )
 SYNCHRONOUS_SAID = (
     "synchronous again: a standby streams, so the pair's line is back"
@@ -365,21 +379,42 @@ def _remove(root: str, relative: str) -> None:
         pass
 
 
-def _alone(root: str, alone: bool, found, runner) -> None:
+def alone_reason(root: str, alone: bool) -> str | None:
+    """Why this holder commits alone, or None: the operator's flag or
+    mark, the controller's statement that the old primary's lease
+    expired, or its statement of the take-back (keel#365)"""
+    if alone or _said(root, (ALONE_MARK,)):
+        return OPERATOR_REASON
+    if _said(root, (vipstate.GONE_NOTE,)):
+        return EXPIRED_REASON
+    if taken_back_said(root):
+        return TAKEN_BACK_REASON
+    return None
+
+
+def _alone(root: str, vip: str, alone: bool, found, runner) -> None:
     """The one exception to the pair's no-fallback rule (0054): with
     --old-primary-gone and no standby streaming, the holder commits
-    alone; once a standby streams, the synchronous line is back"""
-    alone = alone or gone_said(root) or taken_back_said(root)
+    alone, once etcd holds its statement that it does (keel#366); once
+    a standby streams, the synchronous line is back"""
+    from keel.system import dbpgalone
+    reason = alone_reason(root, alone)
     streaming = standbys_streaming(runner)
     if streaming is None:
         return
-    if alone and not streaming:
+    if reason and not streaming:
+        problem = dbpgalone.state(root, vip)
+        if problem:
+            # a drop-in left empty by an earlier claim: commits wait again
+            synchronous_again(root, runner)
+            found.fail(NOT_ALONE.format(problem=problem))
+            return
         problem = commit_alone(root, runner)
         if problem:
             found.fail(problem)
             return
         unmark_alone(root)
-        found.say(ALONE_SAID)
+        found.say(ALONE_TEXT.format(reason=reason))
         return
     unmark_alone(root)
     if streaming:
@@ -388,6 +423,9 @@ def _alone(root: str, alone: bool, found, runner) -> None:
             found.fail(problem)
         elif changed:
             found.say(SYNCHRONOUS_SAID)
+    said = dbpgalone.settle(root, vip, dbpgalone.asynchronous(root), runner)
+    if said:
+        found.say(said)
 
 
 def standbys_streaming(runner) -> int | None:
@@ -547,6 +585,8 @@ def _replica(root: str, server: dict, state: DatabaseState,
     if not confirmed:
         chosen = _cheaper(root, host, port, state, own, theirs, found,
                           runner)
+        if chosen == "wait":
+            return
         if chosen == "reseed":
             _auto_reseed(root, host, port, state, own, theirs, kept, found,
                          runner, systems=(_own_system(runner),
@@ -839,27 +879,53 @@ def _prune(root: str, found) -> None:
 
 def _cheaper(root: str, host: str, port: int, state: DatabaseState,
              own: str | None, theirs: str, found, runner):
-    """"reseed" when the estimate says it costs less than the rewind, else
-    "rewind"; the estimate rides in _ESTIMATES for the reseed"""
+    """"reseed" when the estimate says it costs less than the rewind,
+    "rewind", or "wait" when the reason for no estimate passes (the run
+    failed, and the unit asks again: keel#364); the estimate rides in
+    _ESTIMATES for the reseed. Each choice is said"""
     if own is None or not own.isdigit() or not theirs.isdigit():
+        found.say(f"no estimate of the rejoin (this node's timeline"
+                  f" {own or 'unknown'}, the holder's {theirs}): pg_rewind,"
+                  " as before")
         return "rewind"
     estimate = dbpgcost.measure(
         root, host, port, state.credential.value,
         dbtls.options_lines(root, "postgresql"), int(own), theirs, runner)
-    if estimate is None:
-        return "rewind"
+    if isinstance(estimate, dbpgcost.NoEstimate):
+        return _no_estimate(root, host, port, estimate, found)
     chosen = dbpgcost.choose(estimate.rewind, estimate.reseed,
                              estimate.speed)
-    if chosen == "rewind":
+    if not estimate.speed:
+        found.say("no estimate of the rejoin (the speed of the link could"
+                  " not be measured): pg_rewind, as before")
         return "rewind"
     seconds = estimate.rewind / estimate.speed
-    found.say(
-        f"the reseed is cheaper than the rewind: pg_rewind would copy"
-        f" about {estimate.rewind // 1048576} MB, which is"
-        f" {seconds:.0f} s at {estimate.speed / 1024:.0f} kB/s, and the"
-        f" reseed about {estimate.reseed // 1048576} MB")
+    costs = (f"pg_rewind would copy about {estimate.rewind // 1048576} MB,"
+             f" which is {seconds:.0f} s at {estimate.speed / 1024:.0f}"
+             f" kB/s, and the reseed about {estimate.reseed // 1048576} MB")
+    if chosen == "rewind":
+        found.say(f"the rewind is chosen: {costs}")
+        return "rewind"
+    found.say(f"the reseed is cheaper than the rewind: {costs}")
     _ESTIMATES[root] = estimate
     return chosen
+
+
+def _no_estimate(root: str, host: str, port: int,
+                 estimate: dbpgcost.NoEstimate, found) -> str:
+    """"wait" for a reason that passes, else "rewind", said"""
+    if not estimate.wait:
+        found.say(f"no estimate of the rejoin ({estimate.why}): pg_rewind,"
+                  " as before")
+        return "rewind"
+    found.say(estimate.why)
+    if "is itself a standby" in estimate.why:
+        dbpgrewind.waiting(root, host, port, found)
+    else:
+        found.fail("no estimate of the rejoin: the holder did not answer;"
+                   " nothing was changed, and keel-database-follow.service"
+                   " asks again in 30 s")
+    return "wait"
 
 
 _ESTIMATES: dict = {}

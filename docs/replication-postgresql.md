@@ -44,7 +44,11 @@ In keel 0.23.18. The numbers under "Measured" come from the CI job
   wait's detection when the standby is cut and not stopped. The new
   primary after `--old-primary-gone`, or after the old primary's lease
   expired, commits alone at once (below). The state file's keys are
-  `sync_commit` and `since`.
+  `sync_commit` and `since`. Before the fallback, and before a primary
+  commits alone, keel writes the statement that it commits alone to
+  etcd; while it stands, the other member does not take the VIP by
+  itself (keel#366, [docs/vip.md](vip.md)). A primary that cannot write
+  it does not fall back, and its commits wait.
 - **The replication slot `keel`** on the primary keeps its WAL while
   the replica is away; the walreceiver names itself `keel`.
 - **The rejoin after a promotion is `pg_rewind` when it can, else a
@@ -106,7 +110,13 @@ In keel 0.23.18. The numbers under "Measured" come from the CI job
   estimates the copy of a base backup: the databases of the holder, at
   0.3 of their size. It times a read of 256 KB of the holder's WAL. A
   rewind that takes 120 s or less is taken. Otherwise the smaller one is
-  taken. With no estimate, keel rewinds. When keel picks the reseed, it
+  taken. With no estimate because the holder lacks the grants (an older
+  keel), keel rewinds and says so. With no estimate because the holder
+  is not promoted yet or does not answer, keel rewinds nothing: the run
+  fails and keel-database-follow.service asks again in 30 s (keel#364:
+  an estimate asked of a holder that was promoted seconds later gave a
+  rewind of 3343.6 s, where the reseed was estimated at 107 MB). Each
+  choice is said, with its numbers. When keel picks the reseed, it
   needs no flag if the holder holds the newest claim of the VIP and
   there is room to keep the old data. If not, the divergence is recorded
   and the flag is required.
@@ -380,6 +390,10 @@ old holder was fenced on its own claim, no node claimed after it, and
 the other member, which has no full copy, did not claim. That member
 streams nothing, so the old holder is promoted with no drain and
 commits alone until the other member's reseed streams, the same way.
+
+The line "commits alone" names the statement that made it so: the
+operator's flag, the expired lease of the old primary, or the take-back
+(keel#365).
 
 Without one of these statements nothing changes. A planned promote and
 the cut replica of case (b) keep the synchronous wait. `keel database

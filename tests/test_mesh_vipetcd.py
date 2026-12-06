@@ -14,7 +14,8 @@ from unittest import mock
 from vip_helpers import KEYS, NOW, VIP, Pair, address
 
 from keel import exits
-from keel.mesh import etcdstate, vipetcd, vipmsg, vipnet, vipnode, vippromote
+from keel.mesh import etcdstate, vipalone, vipetcd, vipmsg, vipnet, vipnode
+from keel.mesh import vippromote
 from keel.mesh import vip as vipstate
 from keel.mesh.etcdstate import Cluster, Member
 from keel.mesh.vipnode import VipError
@@ -1352,3 +1353,119 @@ class TestStatusWithEtcd(WithEtcd):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAHolderThatCommitsAlone(WithEtcd):
+    """keel#366: a PostgreSQL holder that commits alone acknowledges
+    writes the other member may lack. Cut off, its lease ends, and if
+    the other member claims then, the old holder's rejoin discards those
+    writes. Its statement in etcd (keel.mesh.vipalone) stops that claim;
+    the old holder takes the VIP back when it returns (keel#360)"""
+
+    def setUp(self):
+        super().setUp()
+        self.cut: set[int] = set()
+        self.controllers = [self.cuttable(i) for i in range(3)]
+
+    def cuttable(self, index: int) -> vipetcd.Controller:
+        def client():
+            if index in self.cut:
+                raise vipetcd.EtcdError("context deadline exceeded")
+            return self.kv
+        return vipetcd.Controller(
+            vipetcd.Ops(self.all[index]), client,
+            threading.Event(), self.said[index].append, self.monotonic,
+            lambda at, iface, raw: self.announced.append((at, raw)))
+
+    def counter(self) -> bytes:
+        return vipetcd.seen(self.kv, MESH_HEX)[VIP].epoch.raw
+
+    def state(self, raw: bytes | None = None) -> str:
+        return vipalone.state(self.kv, MESH_HEX, VIP, raw or self.counter())
+
+    def the_366_order(self, stated: bool = True, cut: float = 70) -> None:
+        """A holds the VIP and commits alone; B streams, unfenced (it
+        can claim); then A's mesh is cut for `cut` seconds"""
+        self.promote(0)
+        self.run_for(5)
+        if stated:
+            self.assertEqual(self.state(), "")
+        self.cut.add(0)
+        self.run_for(cut)
+        self.cut.clear()
+
+    def test_the_statement_stops_the_claim_and_the_holder_takes_it_back(self):
+        self.the_366_order()
+        self.assertFalse(self.carried(1), self.text(1))
+        self.assertEqual(vipnode.current(self.all[1], VIP).epoch, 1)
+        self.assertIn("stated that it commits alone", self.text(1))
+        # said once for the lease, not at each turn
+        self.assertEqual(self.text(1).count("stated that it commits"), 1)
+        for _ in range(60):
+            self.sleep(1.0)
+            self.turn()
+            if self.carried(0):
+                break
+        self.assertTrue(self.carried(0), self.text(0))
+        self.assertIn("taken back", self.text(0))
+        self.assertEqual(self.both, [])
+
+    def test_without_the_statement_the_replica_claims(self):
+        self.the_366_order(stated=False)
+        self.assertTrue(self.carried(1))
+        self.assertTrue(vipnode.current(self.all[0], VIP).fenced or
+                        not self.carried(0))
+
+    def test_a_statement_of_an_older_claim_stops_nothing(self):
+        self.promote(0)
+        self.run_for(5)
+        self.kv.put(vipalone.key(MESH_HEX, VIP), b"an older claim")
+        self.cut.add(0)
+        self.run_for(70)
+        self.assertTrue(self.carried(1))
+
+    def test_a_statement_written_after_the_read_fails_the_claim(self):
+        self.promote(0)
+        self.run_for(5)
+        self.cut.add(0)
+        self.state()
+        # B's read missed it: the claim's transaction compares the
+        # statement's revision as read, so it fails
+        with mock.patch.object(vipalone, "stated", return_value=(None, 0)):
+            self.run_for(70, 1, 2)
+        self.assertFalse(self.carried(1), self.text(1))
+
+    def test_a_read_of_the_statement_that_fails_claims_nothing(self):
+        self.promote(0)
+        self.run_for(5)
+        self.cut.add(0)
+        with mock.patch.object(vipalone, "stated",
+                               side_effect=vipetcd.EtcdError("timed out")):
+            self.run_for(70, 1, 2)
+        self.assertFalse(self.carried(1))
+
+    def test_the_statement_needs_the_counter_to_hold_the_claim(self):
+        self.assertEqual(self.state(b"x"), "etcd holds no claim of the VIP")
+        self.promote(0)
+        self.assertIn("another claim", self.state(b"x"))
+        with mock.patch.object(self.kv, "swap", return_value=False):
+            self.assertIn("moved", self.state())
+        self.assertEqual(self.state(), "")
+        statement, revision = vipalone.stated(self.kv, MESH_HEX, VIP)
+        self.assertEqual(statement, self.counter())
+        self.assertFalse(vipalone.clear(self.kv, MESH_HEX, VIP, revision + 9))
+        self.assertTrue(vipalone.clear(self.kv, MESH_HEX, VIP, revision))
+        self.assertEqual(vipalone.stated(self.kv, MESH_HEX, VIP), (None, 0))
+        self.assertTrue(vipalone.clear(self.kv, MESH_HEX, VIP, 0))
+
+    def test_a_cut_holder_cannot_state_it(self):
+        self.promote(0)
+        self.kv.refuse = "all"
+        with self.assertRaises(vipetcd.EtcdError):
+            self.state(b"x")
+
+    def test_the_statement_is_not_a_claim_for_seen(self):
+        self.promote(0)
+        self.state()
+        self.turn()
+        self.assertNotIn("is not a claim", self.text(0) + self.text(1))

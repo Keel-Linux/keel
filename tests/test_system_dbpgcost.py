@@ -107,21 +107,36 @@ class TestTheMeasure(unittest.TestCase):
         self.assertAlmostEqual(found.speed, 262144 / 5.0)
         self.assertEqual(found.databases, 100)
 
+    def no_estimate(self, found, wait: bool = False) -> str:
+        self.assertIsInstance(found, dbpgcost.NoEstimate)
+        self.assertEqual(found.wait, wait, found.why)
+        return found.why
+
     def test_each_question_that_fails_gives_no_estimate(self):
         for key in ("convert_from", "pg_ls_dir"):
-            self.assertIsNone(self.measure(**{key: None}), key)
+            self.assertIn("grants", self.no_estimate(
+                self.measure(**{key: None})), key)
 
     def test_a_history_without_the_fork_gives_no_estimate(self):
-        self.assertIsNone(self.measure(convert_from="9\t0/1\tx\n"))
-        self.assertIsNone(self.measure(pg_ls_dir=""))
+        self.assertIn("timeline 3", self.no_estimate(
+            self.measure(convert_from="9\t0/1\tx\n")))
+        self.assertIn("no WAL file", self.no_estimate(
+            self.measure(pg_ls_dir="")))
 
-    def test_a_holder_that_is_a_standby_gives_no_estimate(self):
+    def test_a_holder_that_is_a_standby_is_a_reason_that_passes(self):
+        """keel#364: the holder took its VIP back and was promoted
+        seconds after the estimate; asked as a standby, the estimate gave
+        a rewind of 56 minutes. Now the follow asks again"""
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, "var/tmp"))
             run = Answers(convert_from=SLOW, pg_ls_dir=LISTING,
                           pg_database_size="t\t0\t100\n")
-            self.assertIsNone(dbpgcost.measure(
-                root, "h", 5432, "pw", "", 3, "4", run))
+            why = self.no_estimate(dbpgcost.measure(
+                root, "h", 5432, "pw", "", 3, "4", run), wait=True)
+        self.assertIn("is itself a standby", why)
+
+    def test_a_holder_that_does_not_answer_is_a_reason_that_passes(self):
+        self.no_estimate(self.measure(pg_database_size=None), wait=True)
 
     def test_a_probe_that_gives_no_bytes_leaves_the_speed_open(self):
         found = self.measure(**{"length(pg_read_binary_file": None})
@@ -132,7 +147,7 @@ class TestTheMeasure(unittest.TestCase):
             self.measure(pg_last_wal_replay_lsn=None).changed, 0)
 
     def test_a_spool_that_cannot_be_made_gives_no_estimate(self):
-        self.assertIsNone(dbpgcost.measure(
+        self.no_estimate(dbpgcost.measure(
             "/nonexistent-root", "h", 5432, "pw", "", 3, "4", Answers()))
 
     def test_the_clock_is_the_monotonic_one(self):

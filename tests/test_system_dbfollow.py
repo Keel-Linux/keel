@@ -1369,6 +1369,46 @@ class TestTheHolderInDoubt(FollowTestCase):
         self.assertNotIn("SET GLOBAL read_only = OFF;\n", server.sent)
         self.assertIn("keel#195", " ".join(found.lines))
 
+    def test_the_fence_comes_before_any_ask_of_the_other_member(self):
+        """keel#366: the follow of the doubt took 13 s on a cut mesh
+        (the asks of the other member, the lock of the watch); the dump
+        thread to a cut replica ends about 12.6 s after the cut. The
+        fence comes first"""
+        self.pair_nodes()
+        self.mark(0)
+        server = Server()
+        seen: list[bool] = []
+        real = dbfollow._learn
+
+        def learn(*args, **kwargs):
+            seen.append("SET GLOBAL read_only = ON;\n" in server.sent)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(dbfollow, "_learn", side_effect=learn):
+            found = self.follow(0, server)
+        self.assertEqual(seen, [True])
+        self.assertTrue(any(one.startswith("read only first")
+                            for one in found.lines), found.lines)
+
+    def test_a_fence_first_that_fails_is_said(self):
+        self.pair_nodes()
+        self.mark(0)
+        found = dbfollow.Followed()
+        with mock.patch("keel.system.dbreadonly.fence",
+                        return_value="no server"):
+            dbfollow._fence_in_doubt(self.all[0].root, self.all[0].node.path,
+                                     found, Server())
+        self.assertIn("could not be made read only", found.problem)
+
+    def test_the_replica_in_doubt_is_not_fenced_first(self):
+        self.pair_nodes()
+        self.mark(1)
+        found = dbfollow.Followed()
+        with mock.patch("keel.system.dbreadonly.fence") as fenced:
+            dbfollow._fence_in_doubt(self.all[1].root, self.all[1].node.path,
+                                     found, Server())
+        fenced.assert_not_called()
+
     def test_a_read_only_holder_in_doubt_stays_read_only(self):
         self.pair_nodes()
         self.mark(0)
@@ -1401,6 +1441,31 @@ class TestTheHolderInDoubt(FollowTestCase):
         vipstate.mark_unconfirmed(root, VIP, True)
         self.assertTrue(dbwatch.needs_follow(root, holder, writable, doc))
         self.assertFalse(dbwatch.needs_follow(root, holder, fenced, doc))
+
+    def test_the_watch_follows_a_postgresql_holder_alone_in_doubt(self):
+        """keel#366: if the path unit's run missed the mark, the watch
+        has follow stop a holder that commits alone in doubt"""
+        from keel.inspect.dbreading import Reading, Value
+        from keel.mesh import vip as vipstate
+        root = self.enterContext(__import__("tempfile").TemporaryDirectory())
+        os.makedirs(os.path.join(root, "var/lib/keel"))
+        with open(os.path.join(root, dbpair.ROLE_FILE), "w") as fob:
+            fob.write(dbpair.role_text("primary", VIP))
+        holder = dbpair.PairState(VIP, KEYS[0], KEYS[1], address(1),
+                                  "primary", address(0))
+        doc = {"database": {"server": {"engine": "postgresql"}}}
+        primary = Reading(role=Value("primary"), read_only=Value(False))
+        vipstate.mark_unconfirmed(root, VIP, True)
+        with mock.patch.object(dbwatch.vipnet, "carried", return_value=True):
+            with mock.patch("keel.system.dbpgalone.asynchronous",
+                            return_value=True):
+                self.assertTrue(dbwatch.needs_follow(root, holder, primary,
+                                                     doc))
+            # its commits wait for the standby: it is left as it is
+            with mock.patch("keel.system.dbpgalone.asynchronous",
+                            return_value=False):
+                self.assertFalse(dbwatch.needs_follow(root, holder, primary,
+                                                      doc))
 
 
 class TestNoClaimAndNoAddress(FollowTestCase):

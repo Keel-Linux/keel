@@ -5,8 +5,8 @@ data (decision 0054, second amendment of 2026-10-18)"""
 import os
 from unittest import mock
 
-from test_system_dbpgfollow import DATADIR, UNIT, FollowTestCase
-from test_system_dbpgrewind import old_primary
+from test_system_dbpgfollow import DATADIR, UNIT, FollowTestCase, Server
+from test_system_dbpgrewind import ON, old_primary
 
 from keel.system import dbfollow, dbpgcost, dbpgkeep, dbpgrewind
 
@@ -18,6 +18,22 @@ LISTING = "".join(f"{name}\t{16 * MB}\n" for name in (
     "000000030000000000000002", "000000030000000000000003",
     "000000040000000000000003", "000000040000000000000004"))
 SLOW_HISTORY = "3\t0/3000148\tx\n"
+
+
+class PromotedLate(Server):
+    """The holder of keel#364: a standby at the first probe of the
+    replication role (the estimate's), a primary after it"""
+
+    def __init__(self):
+        super().__init__(timeline="3", holder_timeline="4", settings=ON,
+                         rewind="ok", history=SLOW_HISTORY,
+                         wal_listing=LISTING, holder_standby=True)
+
+    def __call__(self, argv, **kwargs):
+        done = super().__call__(argv, **kwargs)
+        if any("pg_database_size" in str(one) for one in argv):
+            self.holder_standby = False
+        return done
 
 
 def holder(**more):
@@ -98,6 +114,60 @@ class TestTheChoice(FollowTestCase):
         found, _ = self.run_follow(server, 5.0)
         self.assertIsNone(found.problem, found.lines)
         self.assertTrue(self.ran(server, "pg_rewind"))
+        # keel#364: the choice is said, with its reason
+        self.assertTrue(any(one.startswith("no estimate of the rejoin")
+                            for one in found.lines), found.lines)
+
+    def test_a_holder_promoted_after_the_estimate_rewinds_nothing(self):
+        """keel#364: the holder took its VIP back and was promoted
+        seconds after the estimate. Asked as a standby, the estimate gave
+        none, so the follow rewound by default, and the rewind found the
+        holder promoted: 3343.6 s where the reseed was estimated at
+        107 MB. Now the follow asks again, and the next run reseeds"""
+        server = PromotedLate()
+        found, _ = self.run_follow(server, 5.0)
+        self.assertIn("not promoted yet", found.problem)
+        self.assertFalse(self.ran(server, "pg_rewind"))
+        self.assertFalse(self.ran(server, "pg_basebackup"))
+        with clock(5.0), mock.patch("keel.monitor.alerting.alert",
+                                    return_value=True):
+            found = self.follow(1, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertFalse(self.ran(server, "pg_rewind"))
+        self.assertTrue(self.ran(server, "pg_basebackup"))
+        self.assertIn("reseed is cheaper", "\n".join(found.lines))
+
+    def test_a_holder_that_does_not_answer_the_estimate_rewinds_nothing(self):
+        server = holder()
+        self.pair_nodes()
+        with mock.patch("keel.system.dbpgcost.measure",
+                        return_value=dbpgcost.NoEstimate("no answer", True)):
+            found = self.follow(1, server)
+        self.assertIn("did not answer", found.problem)
+        self.assertFalse(self.ran(server, "pg_rewind"))
+
+    def test_a_cheap_rewind_is_said(self):
+        server = holder()
+        found, _ = self.run_follow(server, 0.01)
+        self.assertTrue(any(one.startswith("the rewind is chosen")
+                            for one in found.lines), found.lines)
+
+    def test_a_speed_that_cannot_be_measured_is_said(self):
+        server = holder()
+        self.pair_nodes()
+        with mock.patch("keel.system.dbpgcost.measure",
+                        return_value=dbpgcost.Estimate(1, 0, None, 1, 0)):
+            found = self.follow(1, server)
+        self.assertIn("speed of the link", "\n".join(found.lines))
+        self.assertTrue(self.ran(server, "pg_rewind"))
+
+    def test_an_unknown_timeline_is_said(self):
+        server = holder()
+        self.pair_nodes()
+        with mock.patch("keel.system.dbpgfollow._own_timeline",
+                        return_value=None):
+            found = self.follow(1, server)
+        self.assertIn("timeline unknown", "\n".join(found.lines))
 
     def test_the_flag_reseeds_and_keeps_the_old_data_too(self):
         server = holder()

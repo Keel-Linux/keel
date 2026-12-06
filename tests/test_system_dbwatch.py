@@ -336,6 +336,32 @@ class TestTheSyncFallback(TestSyncCommit):
         self.assertIn("cannot be read", " ".join(self.out))
         self.assertIn("synchronous commit waiting", self.out[-1])
 
+    def test_a_holder_that_cannot_state_it_never_falls_back(self):
+        """keel#366: a holder cut off from the majority cannot write its
+        statement that it commits alone, so it never falls back: its
+        waiting commits are not acknowledged while the other member may
+        claim"""
+        self.answer = "0\t0\t0\t0\n"
+        with self.at(0):
+            self.ask()
+        with self.at(dbwatch.SYNC_FALLBACK_S), \
+                mock.patch("keel.system.dbpgalone.state",
+                           return_value="etcd did not take it (timed out)"), \
+                mock.patch("keel.system.dbpgfollow.fall_back",
+                           return_value="") as fell:
+            self.ask().assert_not_called()
+        fell.assert_not_called()
+        self.assertIn("no fallback to asynchronous commits", " ".join(
+            self.out))
+        self.assertIn("synchronous commit waiting", self.out[-1])
+
+    def test_each_run_settles_the_statement(self):
+        with mock.patch("keel.system.dbpgalone.settle",
+                        return_value="settled") as settled:
+            self.ask()
+        settled.assert_called_once()
+        self.assertIn("database watch: settled", self.out)
+
     def test_a_wait_that_was_not_seen_before_starts_the_clock(self):
         self.answer = "0\t0\t0\t0\n"
         dbwatch._write_state(self.root, {"sync_commit": "flowing"})

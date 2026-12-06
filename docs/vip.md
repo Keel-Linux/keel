@@ -487,6 +487,49 @@ call, 4 s). An etcd re-election that stops renewals for more than 6 s
 turns the MariaDB holder read only for the rest of it. That costs
 writes for some seconds, and it loses no acknowledged write.
 
+A PostgreSQL holder cannot be read only while it runs. When the mark is
+there and the holder commits with no standby (its synchronous line is
+empty: it commits alone, or the watch fell back), `keel database
+follow` stops its server as its first step, before its lock and before
+any ask of the other member (keel#366). A MariaDB holder is made read
+only there too, with its clients ended, before the follow asks anything
+of the other member. With the synchronous line a
+commit is acknowledged only once the standby has it, so a holder whose
+commits wait is left running. The timing, with t0 the send of the last
+renewal that the majority confirmed: the mark is at t0 + 6 s, plus one
+turn and one call (at most 2.2 s), and the stop comes at once after it.
+The other member claims at the earliest at t0 + 19 s (`GRACE`, a lease
+that ended early) or t0 + 20 s (the TTL): etcd counts a lease's time
+from a renewal that it answered, which is at or after its send.
+
+### The statement that the holder commits alone (keel#366)
+
+A holder that commits with no standby acknowledges writes that the
+other member may not have. If the other member claimed on the end of
+its lease, the old holder's rejoin would discard those writes. Decision
+0045, section 11, limit 2: the move waits until the replica is caught
+up. So the holder writes a statement to etcd before it empties its
+synchronous line, `/keel/<mesh id>/etcd/alone/<vip>`, with its claim as
+the value. It writes it in one transaction on the revision of the
+counter that holds its claim; a holder cut off from the majority cannot
+write it, and then it does not commit alone (and the watch does not fall
+back). The other member's controller reads the statement before it
+claims on the end of the lease, and does not claim while the statement
+holds the counter's claim; its claim's transaction compares the
+statement's revision as it read it. The old holder then takes the VIP
+back when it returns (keel#360). If it never returns, `keel database
+promote --old-primary-gone` on the other member claims with no regard to
+the statement. The holder removes the statement once its synchronous
+line is back and its standby flushed the position that the holder had
+written once the standby was synchronous again, in the same run when the
+standby flushes it within 10 s. A statement of an older
+claim stops nothing, and the next holder removes it. A holder that
+commits alone with a new claim (the take-back after a fallback, or the
+claim after a revoked lease) writes the statement of the new claim at
+the next follow or watch; when it cannot, it writes its synchronous line
+back, and its commits wait
+(`keel.mesh.vipalone`, `keel.system.dbpgalone`).
+
 ### The margin between the two holders (keel#126)
 
 etcd gives a lease's time to live in whole seconds, rounded down. A
