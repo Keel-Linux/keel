@@ -1,5 +1,5 @@
 # Copyright (c) 2026 KeelLinux maintainers
-"""keel vip: promote, pair, unpair, check, tend, status (decision 0049)
+"""keel vip: promote, pair, unpair, check, tend, serve-check, status (0049)
 
 The service VIP of a replicated appliance pair, on the WireGuard mesh.
 `promote`, `pair` and `unpair` are the operator's (docs/vip.md); `check`
@@ -103,6 +103,16 @@ def add(subparsers, options) -> None:
     control_parser.add_argument("socket", metavar="SOCKET",
                                 help="the root helper's unix socket")
     control_parser.set_defaults(handler="keel.mesh.vipcli.vip_control")
+    serve_parser = actions.add_parser(
+        "serve-check",
+        help="answer the check address of the pair,"
+        " /.well-known/keel/primary (decision 0045): 200 with the token"
+        " only on the writable primary; what keel-primary-check.service"
+        " runs (root)",
+    )
+    options.common(serve_parser)
+    options.root(serve_parser, "answer for")
+    serve_parser.set_defaults(handler="keel.mesh.vipcli.vip_serve_check")
     status_parser = actions.add_parser(
         "status",
         help="each VIP: the role, the epoch and holder, whether this node"
@@ -211,6 +221,12 @@ def vip_control(args) -> int:
     """What keel-vip-control runs: the unprivileged controller"""
     from keel.mesh import vipbridge
     return vipbridge.control(args.socket, err)
+
+
+def vip_serve_check(args) -> int:
+    """What keel-primary-check.service runs"""
+    from keel.system import primarycheck
+    return primarycheck.serve(os.path.abspath(args.root), args.spec)
 
 
 def vip_status(args) -> int:

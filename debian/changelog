@@ -1,3 +1,19 @@
+keel (0.23.122) unstable; urgency=medium
+
+  * keel#358: the check address of a pair (decision 0045, section 10 A).
+    keel-primary-check.socket listens on /run/keel/primary-check.sock,
+    where nginx of keel-web passes /.well-known/keel/primary. keel vip
+    serve-check answers 200 with "keel-primary <token>" only while the
+    node is the writable primary of its pair: the role file says
+    primary, the VIP is on wg0, no mark of the holder's doubt, not
+    fenced or released, and the database accepts writes. It examines
+    the node once each second and refuses a result older than 3 s, so a
+    stopped or hung keel gives 503. The token of the pair is made by
+    the primary and copied to the replica on the members' channel
+    (shared secret pair/check-token) by keel database watch.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Sun, 06 Dec 2026 00:00:00 +0000
+
 keel (0.23.121) unstable; urgency=medium
 
   * keel#356: tls.acme.enabled true turns confconsole's renewal job on.
