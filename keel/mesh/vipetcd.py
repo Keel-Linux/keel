@@ -221,17 +221,19 @@ FRESH = TTL / 2
 
 def claim(client: Client, mesh_id: str, vip: str, now: Seen,
           known: int, sign: Callable[[str, int, str], Claim],
-          clock: Callable[[], float], extra: list[dict] | None = None
-          ) -> tuple[Claim, str, float] | None:
+          clock: Callable[[], float], extra: list[dict] | None = None,
+          restate: str | None = None) -> tuple[Claim, str, float] | None:
     """A claim by compare-and-swap on the counter: a new lease, the
     claim `sign` makes with it, at the next epoch, written in one
     transaction that holds only when the counter is still at the
     revision read; the claim, its lease and when the lease was asked
     for, or None when another write came first. `known` is the epoch
     this node holds; `extra` more comparisons the transaction needs (the
-    holder's statement that it commits alone, keel#366). The holder key
-    is written beside it, for show: no decision reads it. Raises
-    EtcdError, VipError.
+    holder's statement that it commits alone, keel#366); `restate` the key
+    of that statement, written with the new claim in the same transaction
+    (a holder that claims its own VIP again keeps its statement). The
+    holder key is written beside it, for show: no decision reads it.
+    Raises EtcdError, VipError.
 
     A transaction that etcd did not answer in time may have committed
     (keel#135). So before another try the counter is read: this node's
@@ -254,9 +256,11 @@ def claim(client: Client, mesh_id: str, vip: str, now: Seen,
             current = _leased(client, vip, epoch, sign, clock, tried)
         made = tried[current][0]
         try:
-            if client.swap(compare, [
-                    (key_of(mesh_id, vip, EPOCH), made.raw, None),
-                    (key_of(mesh_id, vip, HOLDER), made.raw, current)]):
+            puts = [(key_of(mesh_id, vip, EPOCH), made.raw, None),
+                    (key_of(mesh_id, vip, HOLDER), made.raw, current)]
+            if restate:
+                puts.append((restate, made.raw, None))
+            if client.swap(compare, puts):
                 return _won(client, tried, current)
             answered = True
         except EtcdError as e:
@@ -755,7 +759,11 @@ class Controller:
         first = self.taking.setdefault(vip, moment)
         if moment - first < TAKE_BACK:
             return
-        if self.claimed(facts, client, now, held, taken_back=True):
+        kept = self.kept_statement(facts, client, now)
+        if kept is None:
+            return
+        if self.claimed(facts, client, now, held, taken_back=True,
+                        extra=kept[0], restate=kept[1]):
             self.taking.clear()
 
     def claim_again(self, facts: Facts, client: Client,
@@ -774,13 +782,39 @@ class Controller:
             if now.epoch is not None and now.epoch.epoch > held.epoch:
                 self.reclaim.discard(vip)
                 continue
-            if self.claimed(facts, client, now, held):
+            kept = self.kept_statement(facts, client, now)
+            if kept is None:
+                continue
+            if self.claimed(facts, client, now, held, extra=kept[0],
+                            restate=kept[1]):
                 self.reclaim.discard(vip)
+
+    def kept_statement(self, facts: Facts, client: Client, now: Seen
+                       ) -> tuple[list[dict], str | None] | None:
+        """For a claim of this node's own VIP again (the take-back, the
+        claim after a revoked lease): when this node's statement that it
+        commits alone holds the counter's claim, the comparison of its
+        revision and its key, so the new claim writes the statement of
+        itself in the same transaction (keel#366: until the follow wrote
+        it again, 16 s and 26 s in the real test, a second cut let the
+        other member claim). No comparison and no key when there is no
+        such statement; None when it cannot be read: no claim this turn"""
+        try:
+            statement, revision = vipalone.stated(client, facts.mesh_id,
+                                                  now.vip)
+        except EtcdError:
+            return None
+        if not vipalone.stops(statement,
+                              now.epoch.raw if now.epoch else None):
+            return [], None
+        key = vipalone.key(facts.mesh_id, now.vip)
+        return [modified(key, revision)], key
 
     def claimed(self, facts: Facts, client: Client, now: Seen,
                 held: Held, expired: bool = False,
                 taken_back: bool = False,
-                extra: list[dict] | None = None) -> bool:
+                extra: list[dict] | None = None,
+                restate: str | None = None) -> bool:
         """A claim at the next epoch; `expired` when the lease of `held`
         ran out at its due time, seen alive before: that states the old
         primary gone (keel#165), never a revoked lease or one of an
@@ -789,7 +823,7 @@ class Controller:
         vip = held.vip
         try:
             made = claim(client, facts.mesh_id, vip, now, held.epoch,
-                         self.ops.sign, self.clock, extra)
+                         self.ops.sign, self.clock, extra, restate)
         except (EtcdError, VipError) as e:
             self.err(f"vip {vip}: the claim failed: {e}")
             return False

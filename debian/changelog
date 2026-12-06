@@ -1,3 +1,17 @@
+keel (0.23.126) unstable; urgency=medium
+
+  * keel#366, a follow-up of 0.23.125: the take-back of keel#360 and the
+    claim after a revoked lease move the counter to a new claim, and the
+    holder's statement that it commits alone named the old one. Until the
+    holder's follow wrote it again (16 s and 26 s in the real test of
+    0.23.125), a second cut of the holder let the other member, which was
+    behind, claim and discard writes the holder acknowledged alone. Now
+    such a claim writes the statement of the new claim in its own
+    transaction, which compares the statement's revision as read; a
+    statement that cannot be read delays the claim by a turn.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Sun, 06 Dec 2026 23:00:00 +0000
+
 keel (0.23.125) unstable; urgency=medium
 
   * keel#366: a PostgreSQL holder that commits with no standby (after
