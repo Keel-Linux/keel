@@ -1410,6 +1410,55 @@ class TestAHolderThatCommitsAlone(WithEtcd):
         self.assertIn("taken back", self.text(0))
         self.assertEqual(self.both, [])
 
+    def test_a_second_cut_after_the_take_back_is_still_stopped(self):
+        """the take-back moves the counter to a new claim; the statement
+        named the old one. Before the holder's follow writes it again (16 s
+        and 26 s in the real test), a second cut let the other member,
+        which is behind, claim. The take-back writes the statement of
+        the new claim in its own transaction"""
+        self.the_366_order()
+        for _ in range(60):
+            self.sleep(1.0)
+            self.turn()
+            if self.carried(0):
+                break
+        self.assertTrue(self.carried(0), self.text(0))
+        statement, _ = vipalone.stated(self.kv, MESH_HEX, VIP)
+        self.assertEqual(statement, self.counter())
+        # no follow writes it: A is cut again at once
+        self.cut.add(0)
+        self.run_for(70)
+        self.assertFalse(self.carried(1), self.text(1))
+        self.assertEqual(self.both, [])
+
+    def test_a_claim_after_a_revoked_lease_states_the_new_claim(self):
+        self.promote(0)
+        self.run_for(5)
+        self.state()
+        self.kv.revoke(self.lease())
+        self.run_for(10)
+        self.assertTrue(self.carried(0), self.text(0))
+        statement, _ = vipalone.stated(self.kv, MESH_HEX, VIP)
+        self.assertEqual(statement, self.counter())
+
+    def test_a_statement_that_cannot_be_read_holds_the_claim_again(self):
+        self.promote(0)
+        self.run_for(5)
+        self.kv.revoke(self.lease())
+        with mock.patch.object(vipalone, "stated",
+                               side_effect=vipetcd.EtcdError("timed out")):
+            self.run_for(10, 0)
+        self.assertFalse(self.carried(0))
+        self.run_for(10)
+        self.assertTrue(self.carried(0), self.text(0))
+
+    def test_with_no_statement_the_take_back_writes_none(self):
+        self.promote(0)
+        self.run_for(5)
+        self.kv.revoke(self.lease())
+        self.run_for(10)
+        self.assertEqual(vipalone.stated(self.kv, MESH_HEX, VIP), (None, 0))
+
     def test_without_the_statement_the_replica_claims(self):
         self.the_366_order(stated=False)
         self.assertTrue(self.carried(1))

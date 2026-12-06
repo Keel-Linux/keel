@@ -525,9 +525,12 @@ written once the standby was synchronous again, in the same run when the
 standby flushes it within 10 s. A statement of an older
 claim stops nothing, and the next holder removes it. A holder that
 commits alone with a new claim (the take-back after a fallback, or the
-claim after a revoked lease) writes the statement of the new claim at
-the next follow or watch; when it cannot, it writes its synchronous line
-back, and its commits wait
+claim after a revoked lease) writes the statement of the new claim in
+the claim's own transaction, which compares the statement's revision as
+read (keel 0.23.126: until then a second cut, before the follow wrote it,
+let the other member claim); the follow and the watch write it too when
+it is missing, and when they cannot, the synchronous line comes back and
+the commits wait
 (`keel.mesh.vipalone`, `keel.system.dbpgalone`).
 
 ### The margin between the two holders (keel#126)
