@@ -171,7 +171,9 @@ In keel 0.23.18. The numbers under "Measured" come from the CI job
     never shared a history (2 `initdb` runs);
   - the operator ran `keel database promote --old-primary-gone`, or
     the VIP controller claimed because the lease of the old primary
-    expired (keel#165).
+    expired (keel#165), or the VIP controller took this node's own
+    claim back (keel#360, [docs/vip.md](vip.md), "The old holder takes
+    its VIP back").
 
   Else the holder stays fenced, and follow refuses with what to do.
   The divergence record holds the 2 system identifiers for this rule.
@@ -371,6 +373,13 @@ is reseeded, which itself waits for the operator's confirmation. Case
 keel#148 bounds the writes' return at 5 s. A commit that the new
 primary takes alone is on one node only until the reseed; the alert
 says so at each run.
+
+The take-back of keel#360 is a third statement of the VIP controller
+(`/var/lib/keel/vip/taken-back`, with the epoch of the new claim): the
+old holder was fenced on its own claim, no node claimed after it, and
+the other member, which has no full copy, did not claim. That member
+streams nothing, so the old holder is promoted with no drain and
+commits alone until the other member's reseed streams, the same way.
 
 Without one of these statements nothing changes. A planned promote and
 the cut replica of case (b) keep the synchronous wait. `keel database

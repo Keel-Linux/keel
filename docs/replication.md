@@ -531,7 +531,8 @@ such a node.
 **The VIP fence after a rejoin or a reseed** (keel#192, the twin of
 keel#166 for PostgreSQL). A node that lost the VIP while it was cut
 off is fenced: it takes the VIP again only by `keel vip promote` there
-(0049). After it rejoined by GTID, or after the confirmed reseed, it
+(0049), or, with etcd, by the take-back of keel#360 when no node claimed
+after its own claim ([docs/vip.md](vip.md)). After it rejoined by GTID, or after the confirmed reseed, it
 holds nothing that the holder lacks. When it replicates from the
 holder, with its SQL thread running, and it applied the newest
 sequence that the holder logged in each GTID domain, `keel database

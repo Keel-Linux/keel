@@ -291,6 +291,29 @@ def gone_epoch(text: str | None) -> int | None:
     return None
 
 
+# the statement that this node took its own VIP back (keel#360): the
+# controller writes it with the epoch of the new claim when it was fenced
+# on its own claim, the counter still held that claim (no node claimed
+# after it, so this node holds every write of the pair) and the other
+# member did not claim in TAKE_BACK. keel database follow reads it once,
+# for a PostgreSQL primary only (keel.system.dbpgfollow), as GONE_NOTE:
+# the server, a standby that follows nobody, takes writes, alone until a
+# standby streams. A statement of another epoch is stale
+TAKEN_NOTE = f"{DIR}/taken-back"
+
+
+def taken_text(before: int, epoch: int) -> str:
+    return (f"keel vip control: no claim came after this node's claim of"
+            f" epoch {before}, and the other member did not claim\n"
+            f"{GONE_EPOCH}{epoch}\n")
+
+
+def state_taken(root: str, before: int, epoch: int) -> None:
+    """The controller's statement, written before the claim it is for"""
+    ensure(root)
+    write_private(root, TAKEN_NOTE, taken_text(before, epoch))
+
+
 # the holder's doubt (keel#195): keel vip control marks, through its
 # root half, that the lease of its own claim has had no renewal the
 # majority confirmed for keel.mesh.vipetcd.DOUBT s, and removes the mark

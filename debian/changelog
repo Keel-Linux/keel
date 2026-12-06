@@ -1,3 +1,27 @@
+keel (0.23.123) unstable; urgency=medium
+
+  * keel#360: the old holder of a cloud advanced pair takes its VIP back
+    by itself. Its mesh was cut while the other member was still
+    reseeding after an earlier cut, so that member was fenced, with no
+    full copy, and did not claim; the holder was cut past its release
+    time and was fenced on its own claim. Both were fenced, and the pair
+    had no writable server until keel database promote
+    --old-primary-gone by hand. Now the VIP controller of a node fenced
+    on its own claim claims at the next epoch, by the counter's
+    transaction, when for 21 s in a row etcd answers it with the
+    majority, the counter still holds its own claim byte for byte (no
+    node claimed after it, so it holds every write) and the lease of
+    that claim is gone. The other member claims first when it can (it
+    is then a caught-up copy, keel#166), and its newer claim stops the
+    take-back for good. The claim writes /var/lib/keel/vip/taken-back
+    with its epoch, so keel database follow promotes a PostgreSQL
+    standby that follows nobody with no drain and commits alone until a
+    standby streams. A MariaDB holder had the same lock in the VIP; its
+    follow already makes a read-only holder writable after the wait for
+    its replica.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Sun, 06 Dec 2026 12:00:00 +0000
+
 keel (0.23.122) unstable; urgency=medium
 
   * keel#358: the check address of a pair (decision 0045, section 10 A).

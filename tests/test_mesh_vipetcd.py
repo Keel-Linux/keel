@@ -1108,6 +1108,219 @@ class TestTheOldPrimaryGone(WithEtcd):
         self.assertEqual(vipstate.gone_epoch(self.gone_mark(1)), 2)
 
 
+class TestTheOldHolderTakesItBack(WithEtcd):
+    """keel#360: the holder's mesh was cut while the other member was
+    still reseeding after an earlier cut, so that member was fenced and
+    had no full copy. After the cut both were fenced, and the pair had no
+    writable server until keel database promote --old-primary-gone by
+    hand. The old holder now takes its VIP back by itself once it has the
+    majority again, when the counter still holds its own claim (no node
+    claimed after it, so it holds every write) and the other member did
+    not claim within the wait"""
+
+    def setUp(self):
+        super().setUp()
+        self.cut: set[int] = set()
+        self.controllers = [self.cuttable(i) for i in range(3)]
+
+    def cuttable(self, index: int) -> vipetcd.Controller:
+        """A controller whose node reaches no member of etcd while it is
+        in `cut`"""
+        def client():
+            if index in self.cut:
+                raise vipetcd.EtcdError("context deadline exceeded")
+            return self.kv
+        return vipetcd.Controller(
+            vipetcd.Ops(self.all[index]), client,
+            threading.Event(), self.said[index].append, self.monotonic,
+            lambda at, iface, raw: self.announced.append((at, raw)))
+
+    def fence(self, index: int) -> None:
+        held = vipnode.current(self.all[index], VIP)
+        vipstate.write(self.all[index].root, vipstate.fenced(held))
+
+    def taken(self, index: int) -> str | None:
+        try:
+            with open(os.path.join(self.all[index].root,
+                                   vipstate.TAKEN_NOTE)) as fob:
+                return fob.read()
+        except FileNotFoundError:
+            return None
+
+    def the_360_order(self, cut: float = 70) -> None:
+        """A holds the VIP; B is fenced, still reseeding after an earlier
+        cut; then A's mesh is cut for `cut` seconds"""
+        self.promote(0)
+        self.run_for(5)
+        self.fence(1)
+        self.cut.add(0)
+        self.run_for(cut)
+        self.assertFalse(self.carried(0))
+        self.assertFalse(self.carried(1))
+        self.cut.clear()
+
+    def until_carried(self, index: int, seconds: float) -> float | None:
+        began = self.monotonic()
+        for _ in range(int(seconds)):
+            self.sleep(1.0)
+            self.turn()
+            if self.carried(index):
+                return self.monotonic() - began
+        return None
+
+    def test_the_old_holder_takes_its_vip_back_after_the_cut(self):
+        self.the_360_order()
+        after = self.until_carried(0, 60)
+        self.assertIsNotNone(after, self.text(0))
+        # never before a replica that can claim had its turn
+        self.assertGreaterEqual(after, vipetcd.TAKE_BACK)
+        held = vipnode.current(self.all[0], VIP)
+        self.assertFalse(held.fenced)
+        self.assertEqual(held.epoch, 2)
+        self.assertTrue(held.holds(KEYS[0]))
+        self.assertIn("taken back", self.text(0))
+        # the other member follows the new claim, still fenced: it has no
+        # full copy, and only its follow clears that
+        self.run_for(5)
+        self.assertEqual(self.holds(), [0])
+        self.assertEqual(self.both, [])
+        other = vipnode.current(self.all[1], VIP)
+        self.assertEqual(other.epoch, 2)
+        self.assertTrue(other.fenced)
+        self.assertEqual(self.routed(2), KEYS[0])
+        # the statement for the database, for this claim alone
+        self.assertEqual(vipstate.gone_epoch(self.taken(0)), 2)
+        self.assertIsNone(self.taken(1))
+
+    def test_a_claim_of_the_other_member_stops_it_for_good(self):
+        """the other member, a copy that is caught up, claimed while the
+        old holder was cut off: the old holder stays fenced (0049)"""
+        self.promote(0)
+        self.run_for(5)
+        self.cut.add(0)
+        self.run_for(40)
+        self.assertTrue(self.carried(1))
+        self.cut.clear()
+        self.run_for(90)
+        self.assertEqual(self.holds(), [1])
+        self.assertTrue(vipnode.current(self.all[0], VIP).fenced)
+        self.assertIsNone(self.taken(0))
+        self.assertNotIn("taken back", self.text(0))
+
+    def test_a_replica_that_can_claim_has_the_first_turn(self):
+        """the other member is a full copy, but its controller starts
+        only when the old holder comes back, so it waits GRACE: it still
+        claims first, and the old holder stays fenced"""
+        self.promote(0)
+        self.run_for(5)
+        self.cut.add(0)
+        self.controllers[1].stop.set()
+        for _ in range(70):
+            self.sleep(1.0)
+            self.turn(0, 2)
+        self.cut.clear()
+        self.controllers[1] = self.cuttable(1)
+        self.run_for(90)
+        self.assertEqual(self.holds(), [1])
+        self.assertTrue(vipnode.current(self.all[0], VIP).fenced)
+        self.assertEqual(self.both, [])
+
+    def test_the_wait_starts_again_when_the_majority_goes_again(self):
+        self.the_360_order()
+        self.run_for(vipetcd.TAKE_BACK - 5)
+        self.cut.add(0)
+        self.run_for(3)
+        self.cut.clear()
+        self.run_for(vipetcd.TAKE_BACK - 3)
+        self.assertFalse(self.carried(0))
+        self.assertIsNotNone(self.until_carried(0, 10))
+
+    def test_a_counter_that_is_not_its_claim_gives_nothing(self):
+        """no counter, or one that is not this node's claim byte for
+        byte: nothing proves that no node claimed after it"""
+        self.the_360_order()
+        self.kv.delete(EPOCH)
+        self.run_for(90)
+        self.assertEqual(self.holds(), [])
+        self.assertTrue(vipnode.current(self.all[0], VIP).fenced)
+
+    def test_a_lease_still_alive_gives_nothing(self):
+        """fenced while etcd still holds its lease (renewed by its ID by
+        somebody else): the claim is not over"""
+        self.promote(0)
+        self.run_for(5)
+        lease = self.lease()
+        self.fence(1)
+        vipnode.drop_fenced(self.all[0], VIP, "a test", lease)
+        for _ in range(60):
+            self.sleep(1.0)
+            self.kv.leases[lease] = self.monotonic() + vipetcd.TTL
+            self.turn()
+        self.assertEqual(self.holds(), [])
+        self.assertTrue(vipnode.current(self.all[0], VIP).fenced)
+
+    def test_a_node_that_released_gives_nothing(self):
+        """released when the other member asked: that member's claim is
+        on its way, and this is no fence of a cut"""
+        self.promote(0)
+        self.run_for(5)
+        held = vipnode.current(self.all[0], VIP)
+        vipstate.write(self.all[0].root,
+                       replace(vipstate.released(held), fenced=True))
+        self.nets[0].addresses.clear()
+        self.fence(1)
+        self.kv.revoke(self.lease())
+        self.run_for(90)
+        self.assertEqual(self.holds(), [])
+
+    def test_two_takes_at_once_give_one_holder(self):
+        """the claim is the counter's transaction on the revision read:
+        a second try on the same revision fails"""
+        self.the_360_order()
+        now = vipetcd.seen(self.kv, MESH_HEX)[VIP]
+        sign = vipetcd.Ops(self.all[0]).sign
+        first = vipetcd.claim(self.kv, MESH_HEX, VIP, now, 1, sign,
+                              self.monotonic)
+        self.assertIsNotNone(first)
+        self.assertIsNone(vipetcd.claim(
+            self.kv, MESH_HEX, VIP, now, 1,
+            lambda vip, epoch, lease: vipnode.signed_claim(
+                self.all[1], vip, epoch, lease), self.monotonic))
+
+    def test_the_root_half_writes_the_statement_only_after_its_fence(self):
+        """the root half checks the controller's word: the claim before
+        was its own, and it was fenced on it"""
+        self.promote(0)
+        self.run_for(5)
+        made = vipetcd.claim(
+            self.kv, MESH_HEX, VIP, vipetcd.seen(self.kv, MESH_HEX)[VIP], 1,
+            lambda vip, epoch, lease: vipnode.signed_claim(
+                self.all[1], vip, epoch, lease), self.monotonic)
+        # node 1 held node 0's claim: not its own, so no statement
+        vipetcd.Ops(self.all[1]).hold(made[0].raw, made[1],
+                                      taken_back=True)
+        self.assertIsNone(self.taken(1))
+        self.assertEqual(vipnode.current(self.all[1], VIP).epoch, 2)
+
+    def test_the_root_half_over_the_bridge_carries_the_word(self):
+        import base64
+        import json
+
+        from keel.mesh import vipbridge
+        self.the_360_order()
+        self.run_for(3)
+        self.assertTrue(vipnode.current(self.all[0], VIP).fenced)
+        made = vipetcd.claim(
+            self.kv, MESH_HEX, VIP, vipetcd.seen(self.kv, MESH_HEX)[VIP], 1,
+            vipetcd.Ops(self.all[0]).sign, self.monotonic)
+        answer = vipbridge.answered(vipetcd.Ops(self.all[0]), json.dumps({
+            "op": "hold", "raw": base64.b64encode(made[0].raw).decode(),
+            "lease": made[1], "taken_back": 1}).encode())
+        self.assertNotIn("error", answer)
+        self.assertEqual(vipstate.gone_epoch(self.taken(0)), 2)
+        self.assertFalse(vipnode.current(self.all[0], VIP).fenced)
+
+
 class TestStatusWithEtcd(WithEtcd):
     def test_a_holder_restarted_with_its_controller_gone_status(self):
         self.promote(0)

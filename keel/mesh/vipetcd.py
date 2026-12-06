@@ -40,7 +40,8 @@ do is also bounded by what each node checks, as defence in depth:
   cut off answers renewals until it steps down); any error of etcd is no
   renewal. A lease etcd says is gone fences the node when it expired (the
   node was cut off past RELEASE_AFTER): it never claims again by itself
-  (0049: an old primary "must never re-claim"). One gone while the node
+  (0049: an old primary "must never re-claim"), with one exception: the
+  take-back below. One gone while the node
   still renewed it with the majority was revoked, by anyone: the node
   drops the address, lost nothing, and claims again at the next epoch by
   the counter's transaction, which serialises it with any claim of the
@@ -66,7 +67,18 @@ do is also bounded by what each node checks, as defence in depth:
   (keel.mesh.vipnode.take), so the VIP is routed to its holder on every
   member;
 - only the controller adds the address on a node with etcd, once its own
-  claim stands and its lease is fresh.
+  claim stands and its lease is fresh;
+- **the old holder takes its VIP back** (keel#360) when it is fenced on
+  its own claim, its lease is gone, and the counter, read with the
+  majority, still holds that claim byte for byte: no node claimed after
+  it, so no node took a write after it, and it holds every write of the
+  pair. It claims, by the counter's transaction, only once these are
+  true for TAKE_BACK seconds in a row: the other member claims within
+  GRACE of the end of the lease when it can (it is neither fenced nor
+  released, so its copy was caught up, keel#166), and so has the first
+  turn. When it does not claim, it is fenced, still reseeding, or gone,
+  and without the take-back the pair had no writable server until the
+  operator came. The claim states that for the database (TAKEN_NOTE).
 
 The new holder also announces its claim on the members' channel, for the
 nodes that are not cloud advanced (0049, third round, point 4).
@@ -105,6 +117,14 @@ EARLY = 2.0
 # claims: the longest a holder goes on carrying the VIP after its last
 # confirmed renewal (RELEASE_AFTER), a renewal period and a call late
 GRACE = RELEASE_AFTER + RENEW + CALL_TIMEOUT
+# how long the old holder, fenced on its own claim, waits with the
+# majority, its claim still the counter's and its lease gone, before it
+# takes the VIP back (keel#360): GRACE and two turns, so the other
+# member, when it can claim, has claimed first
+TAKE_BACK = GRACE + 2 * TICK
+TAKE_BACK_SAID = (" (taken back: this node was fenced on its own claim,"
+                  " no node claimed after it, so it holds every write, and"
+                  " the other member did not claim in {wait:g} s)")
 EPOCH, HOLDER = "epoch", "holder"
 # the pair can be PostgreSQL or MariaDB, so the text names no engine
 EXPIRED_SAID = (" (expired at its due time: the old primary is gone, so the"
@@ -367,7 +387,8 @@ class Ops:
             raise VipError(f"epoch {epoch} is not above {held.epoch}")
         return vipnode.signed_claim(self.here, vip, epoch, lease)
 
-    def hold(self, raw: bytes, lease: str, expired: bool = False) -> None:
+    def hold(self, raw: bytes, lease: str, expired: bool = False,
+             taken_back: bool = False) -> None:
         """This node's own claim, as etcd took it, recorded with its
         lease. `expired` is the controller's word that it claimed because
         the lease of the newest claim expired (keel#165): the statement
@@ -375,7 +396,11 @@ class Ops:
         the claim starts reads it. The root half cannot ask etcd again,
         so it trusts the word of its own helper for this one statement,
         and checks the claim: verified, this node's own, the epoch above
-        the one it held (decision 0054, amendment of 2026-10-15)"""
+        the one it held (decision 0054, amendment of 2026-10-15).
+        `taken_back` is its word that the counter still held this node's
+        own claim when it claimed again (keel#360): the statement is
+        written only when the claim held here was this node's own and
+        it was fenced on it"""
         found = vipmsg.claim_of(raw)
         if not same_key(found.holder, self.here.own_key()):
             raise VipError("not this node's claim")
@@ -384,6 +409,8 @@ class Ops:
             raise VipError(problem)
         if expired:
             self.state_gone(found)
+        if taken_back:
+            self.state_taken(found)
         vipnode.hold(self.here, found, False, lease)
 
     def state_gone(self, found: Claim) -> None:
@@ -401,6 +428,24 @@ class Ops:
                           f" primary is gone could not be written ({e});"
                           " the claim stands, and its commits wait for a"
                           " standby or for the operator")
+
+    def state_taken(self, found: Claim) -> None:
+        """The statement of keel#360, when the claim is above the epoch
+        held, and the claim held was this node's own and it was fenced on
+        it; one that cannot be written is said, and the claim stands all
+        the same: the database then waits for the operator, as before"""
+        before = vipnode.current(self.here, found.vip)
+        if found.epoch <= before.epoch or before.claim is None or \
+                not before.fenced or before.released or \
+                not same_key(before.claim.holder, found.holder):
+            return
+        try:
+            vipstate.state_taken(self.here.root, before.epoch, found.epoch)
+        except OSError as e:
+            self.here.err(f"vip {found.vip}: the statement that this node"
+                          f" took its claim back could not be written"
+                          f" ({e}); the claim stands, and its database waits"
+                          " for the operator")
 
     def carry(self, vip: str, age: float) -> bool:
         return vipnode.carry_held(self.here, vip, age)
@@ -462,6 +507,10 @@ class Controller:
         self.gone: dict[str, float] = {}
         # this node's VIPs whose lease was revoked while it renewed it
         self.reclaim: set[str] = set()
+        # when this process first saw, with the majority, its own claim
+        # still the counter's while it was fenced on it and its lease
+        # gone, for the take-back (keel#360)
+        self.taking: dict[str, float] = {}
         # the renewal each VIP's address last took its lifetime from
         self.lifted: dict[str, float] = {}
         # the VIPs whose doubt this process marked, and those whose mark
@@ -588,6 +637,8 @@ class Controller:
             client = self.client()
             keys = seen(client, facts.mesh_id, self.err)
         except EtcdError:
+            # no majority now: the wait of a take-back starts again
+            self.taking.clear()
             return
         # the counter alone: the holder key is shown, and decides nothing
         for now in keys.values():
@@ -598,6 +649,7 @@ class Controller:
                 self.err(f"vip {now.vip}: etcd's claim refused: {problem}")
         self.claim_again(facts, client, keys)
         self.fail_over(facts, client, keys)
+        self.take_back(facts, client, keys)
 
     def fail_over(self, facts: Facts, client: Client,
                   keys: dict[str, Seen]) -> None:
@@ -638,6 +690,43 @@ class Controller:
             return
         self.claimed(facts, client, now, held, expired)
 
+    def take_back(self, facts: Facts, client: Client,
+                  keys: dict[str, Seen]) -> None:
+        """This node's VIP taken back after it was fenced on its own
+        claim (keel#360): the counter, read with the majority this turn,
+        still holds that claim byte for byte, so no node claimed after
+        it and no node took a write after it; its lease is gone; and
+        that has been so for TAKE_BACK seconds in a row, so the other
+        member, which claims within GRACE when it can, did not. The claim
+        is the counter's transaction at the next epoch on the revision
+        read: a claim of the other member can only come first, never
+        beside it"""
+        vip = facts.vip
+        held = next((one for one in self.ops.held() if one.vip == vip),
+                    None) if vip else None
+        now = keys.get(vip) if vip else None
+        if held is None or not held.fenced or held.released or \
+                held.claim is None or held.claim.lease is None or \
+                not same_key(held.claim.holder, facts.own_key) or \
+                now is None or now.epoch is None or \
+                now.epoch.raw != held.claim.raw:
+            self.taking.clear()
+            return
+        try:
+            ttl = client.time_to_live(held.claim.lease)
+        except EtcdError:
+            self.taking.clear()
+            return
+        if not gone(ttl):
+            self.taking.clear()
+            return
+        moment = self.clock()
+        first = self.taking.setdefault(vip, moment)
+        if moment - first < TAKE_BACK:
+            return
+        if self.claimed(facts, client, now, held, taken_back=True):
+            self.taking.clear()
+
     def claim_again(self, facts: Facts, client: Client,
                     keys: dict[str, Seen]) -> None:
         """This node's VIP claimed again after its lease was revoked while
@@ -658,11 +747,12 @@ class Controller:
                 self.reclaim.discard(vip)
 
     def claimed(self, facts: Facts, client: Client, now: Seen,
-                held: Held, expired: bool = False) -> bool:
+                held: Held, expired: bool = False,
+                taken_back: bool = False) -> bool:
         """A claim at the next epoch; `expired` when the lease of `held`
         ran out at its due time, seen alive before: that states the old
         primary gone (keel#165), never a revoked lease or one of an
-        unknown end"""
+        unknown end; `taken_back` for the take-back of keel#360"""
         vip = held.vip
         try:
             made = claim(client, facts.mesh_id, vip, now, held.epoch,
@@ -672,12 +762,16 @@ class Controller:
             return False
         if made is None:
             return False
-        self.ops.hold(made[0].raw, made[1], expired)
+        if taken_back:
+            self.ops.hold(made[0].raw, made[1], taken_back=True)
+        else:
+            self.ops.hold(made[0].raw, made[1], expired)
         self.renewed[vip] = made[2]
         self.tried[vip] = made[2]
+        said = TAKE_BACK_SAID.format(wait=TAKE_BACK) if taken_back else \
+            EXPIRED_SAID if expired else ""
         self.err(f"vip {vip}: claimed at epoch {made[0].epoch}: the"
-                 f" lease of epoch {held.epoch} is gone"
-                 f"{EXPIRED_SAID if expired else ''}")
+                 f" lease of epoch {held.epoch} is gone{said}")
         threading.Thread(target=self.announce, args=(facts, made[0]),
                          daemon=True).start()
         return True

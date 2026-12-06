@@ -147,7 +147,8 @@ def answered(ops: Ops, data: bytes) -> dict:
             return {"ok": base64.b64encode(made.raw).decode()}
         if op == "hold":
             ops.hold(raw(found), str(found["lease"]),
-                     bool(found.get("expired")))
+                     bool(found.get("expired")),
+                     bool(found.get("taken_back")))
             return {"ok": None}
         if op == "carry":
             return {"ok": ops.carry(str(found["vip"]),
@@ -218,9 +219,9 @@ class Remote(Ops):
             self.ask("sign", vip=vip, epoch=epoch, lease=lease)))
 
     def hold(self, raw_claim: bytes, lease: str,
-             expired: bool = False) -> None:
+             expired: bool = False, taken_back: bool = False) -> None:
         self.ask("hold", raw=base64.b64encode(raw_claim).decode(),
-                 lease=lease, expired=expired)
+                 lease=lease, expired=expired, taken_back=taken_back)
 
     def carry(self, vip: str, age: float) -> bool:
         return bool(self.ask("carry", vip=vip, age=age))

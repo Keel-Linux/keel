@@ -475,6 +475,47 @@ class TestThePrimary(FollowTestCase):
         self.assertTrue(any("pg_promote()" in one for one in server.sent))
         self.assertIn(dbpgfollow.ALONE_SAID, found.lines)
 
+    def taken_by_the_controller(self, index: int, epoch: int) -> None:
+        target = os.path.join(self.all[index].root, vipstate.TAKEN_NOTE)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w") as fob:
+            fob.write(vipstate.taken_text(epoch - 1, epoch))
+
+    def test_a_holder_that_took_its_claim_back_takes_writes_alone(self):
+        """keel#360: fenced on its own claim, the old holder took the VIP
+        back because no node claimed after it, so its copy holds every
+        write; the other member has no full copy and streams nothing, so
+        it commits alone until a standby streams"""
+        self.pair_nodes()
+        self.pair_dropin(0, dbpostgres.pair_dropin_text())
+        dbpgfollow._write(self.all[0].root, dbpair.ROLE_FILE,
+                          dbpair.role_text("replica", VIP), 0o644)
+        self.taken_by_the_controller(
+            0, vipnode.current(self.all[0], VIP).epoch)
+        server = Server(**self.FENCED, streaming="0\n")
+        found = self.follow(0, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertTrue(any("pg_promote()" in one for one in server.sent))
+        self.assertTrue(any("took its claim back" in one
+                            for one in found.lines), found.lines)
+        self.assertIn(dbpgfollow.ALONE_SAID, found.lines)
+        self.assertTrue(dbpostgres.commits_alone(self.pair_dropin(0)))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.all[0].root, vipstate.TAKEN_NOTE)))
+
+    def test_a_take_back_of_another_claim_is_stale(self):
+        self.pair_nodes()
+        dbpgfollow._write(self.all[0].root, dbpair.ROLE_FILE,
+                          dbpair.role_text("replica", VIP), 0o644)
+        self.taken_by_the_controller(
+            0, vipnode.current(self.all[0], VIP).epoch + 3)
+        server = Server(**self.FENCED)
+        found = self.follow(0, server)
+        self.assertIn("--old-primary-gone", found.problem)
+        self.assertFalse(any("pg_promote()" in one for one in server.sent))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.all[0].root, vipstate.TAKEN_NOTE)))
+
     def test_the_divergence_record_names_both_system_identifiers(self):
         self.pair_nodes()
         server = Server(timeline="1", holder_timeline="1", system="111",
