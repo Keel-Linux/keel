@@ -125,14 +125,17 @@ SYNC_FELL_BACK = "the primary's commits fell back to asynchronous"
 SYNC_FELL_BACK_TEXT = (
     "{host}, the primary of {vip}: no standby acknowledged its commits for"
     " {timeout} s, so it commits asynchronously (decision 0054, amended"
-    " 2026-11-06). Writes go on; a failover now loses the commits the"
-    " standby has not received. keel makes each commit wait for the"
-    " standby again by itself once the standby streams again. keel"
+    " 2026-11-06). Writes go on, and etcd holds the statement that it"
+    " commits alone, so the other member does not take the VIP by itself"
+    " until the standby has every commit (keel#366). keel makes each"
+    " commit wait for the standby again by itself once the standby"
+    " streams again. keel"
     " database status on both nodes says what the standby does."
 )
 SYNC_ALONE_TEXT = (
     "{host}, the primary of {vip}: it commits alone. keel database promote"
-    " --old-primary-gone said the old primary is gone, so this primary"
+    " --old-primary-gone, the expired lease of the old primary or the"
+    " take-back of its own claim (keel#360) made it so, and this primary"
     " takes commits with no standby (decision 0054's one exception to its"
     " no-fallback rule): a commit is on this node only until a standby"
     " streams again. Reseed the other node with `keel spec apply"
@@ -242,6 +245,13 @@ def needs_follow(root: str, pair: dbpair.PairState, reading,
         # the holder's doubt (keel#195): follow fences a writable server,
         # and a fenced one stays as it is until a renewal is confirmed
         return reading.read_only.value is not True
+    if engine == "postgresql" and reading.role.known and \
+            reading.role.value != "replica":
+        from keel.system import dbpgalone
+        if dbpgalone.in_doubt(root, pair.vip):
+            # a holder that commits alone, in doubt: follow stops it, if
+            # the path unit's run missed the mark (keel#366)
+            return True
     if reading.read_only.value is True:
         return True
     if not reading.role.known:
@@ -311,6 +321,10 @@ def _sync_postgresql(root: str, pair: dbpair.PairState, reading, out, err,
                if problem else dbpgfollow.SYNCHRONOUS_SAID))
         alone = 1 if problem else 0
         standbys = 0 if problem else 1
+    from keel.system import dbpgalone
+    said = dbpgalone.settle(root, pair.vip, bool(alone), runner)
+    if said:
+        out(f"database watch: {said}")
     if alone:
         from keel.system import dbpgfollow
         if dbpgfollow.fell_back(root):
@@ -335,12 +349,20 @@ def _sync_postgresql(root: str, pair: dbpair.PairState, reading, out, err,
         else None
     since = since or _stamp(_now())
     if now == "waiting" and _waited(since) >= SYNC_FALLBACK_S:
-        from keel.system import dbpgfollow
-        problem = dbpgfollow.fall_back(root, runner)
-        if not problem:
-            return _fell_back(root, pair, reading, before, out, err)
-        out(f"database watch: the fallback to asynchronous commits could"
-            f" not be written: {problem}")
+        from keel.system import dbpgalone, dbpgfollow
+        problem = dbpgalone.state(root, pair.vip)
+        if problem:
+            # a holder cut off from the majority cannot write it, and
+            # never falls back (keel#366)
+            out(f"database watch: no fallback to asynchronous commits:"
+                f" the statement that this primary commits alone could"
+                f" not be written to etcd ({problem}), so the commits wait")
+        else:
+            problem = dbpgfollow.fall_back(root, runner)
+            if not problem:
+                return _fell_back(root, pair, reading, before, out, err)
+            out(f"database watch: the fallback to asynchronous commits"
+                f" could not be written: {problem}")
     out(f"database watch: role primary, synchronous commit {now}"
         f" (was {before.get('sync_commit') or 'unknown'})"
         + (f": {why}" if why else ""))

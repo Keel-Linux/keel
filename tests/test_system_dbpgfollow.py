@@ -24,8 +24,8 @@ from vip_helpers import KEYS, VIP, Pair, address
 from keel import exits
 from keel.mesh import vipnode, vippromote
 from keel.mesh import vip as vipstate
-from keel.system import dbfollow, dbpair, dbpgcost, dbpgfollow, dbpgpromote, \
-    dbpgrewind, dbpostgres, dbsecret, dbtls
+from keel.system import dbfollow, dbpair, dbpgalone, dbpgcost, dbpgfollow, \
+    dbpgpromote, dbpgrewind, dbpostgres, dbsecret, dbtls
 from keel.system.actions import FollowVip, PromoteReplica
 from keel.system.database import plan_promote
 
@@ -498,7 +498,10 @@ class TestThePrimary(FollowTestCase):
         self.assertTrue(any("pg_promote()" in one for one in server.sent))
         self.assertTrue(any("took its claim back" in one
                             for one in found.lines), found.lines)
-        self.assertIn(dbpgfollow.ALONE_SAID, found.lines)
+        # keel#365: the line names the take-back, not the operator's flag
+        self.assertIn(dbpgfollow.ALONE_TEXT.format(
+            reason=dbpgfollow.TAKEN_BACK_REASON), found.lines)
+        self.assertNotIn(dbpgfollow.ALONE_SAID, found.lines)
         self.assertTrue(dbpostgres.commits_alone(self.pair_dropin(0)))
         self.assertFalse(os.path.exists(os.path.join(
             self.all[0].root, vipstate.TAKEN_NOTE)))
@@ -603,9 +606,32 @@ class TestThePrimary(FollowTestCase):
                         streaming="0\n")
         found = self.follow(0, server)
         self.assertIsNone(found.problem, found.lines)
-        self.assertIn(dbpgfollow.ALONE_SAID, found.lines)
+        self.assertIn(dbpgfollow.ALONE_TEXT.format(
+            reason=dbpgfollow.EXPIRED_REASON), found.lines)
         self.assertTrue(dbpostgres.commits_alone(self.pair_dropin(0)))
         self.assertFalse(os.path.exists(os.path.join(
+            self.all[0].root, vipstate.GONE_NOTE)))
+
+    def test_no_statement_in_etcd_means_no_commit_alone(self):
+        """keel#366: the holder commits alone only once etcd holds its
+        statement that it does, so the other member does not claim and
+        discard what it acknowledges alone"""
+        self.pair_nodes()
+        self.pair_dropin(0, dbpostgres.pair_dropin_text())
+        self.gone_by_the_controller(
+            0, vipnode.current(self.all[0], VIP).epoch)
+        receiver = f"user=repl host={address(1)} port=5432 " \
+                   "password=******** sslmode=verify-full\n"
+        server = Server(in_recovery=True, receiver=receiver,
+                        streaming="0\n")
+        with mock.patch("keel.system.dbpgalone.state",
+                        return_value="etcd did not take it (timed out)"):
+            found = self.follow(0, server)
+        self.assertIn("does not commit alone", found.problem)
+        self.assertIn("timed out", found.problem)
+        self.assertIn(dbpostgres.SYNC_LINE, self.pair_dropin(0))
+        # the controller's statement stays for the next try
+        self.assertTrue(os.path.exists(os.path.join(
             self.all[0].root, vipstate.GONE_NOTE)))
 
     def test_a_statement_for_another_claim_is_stale(self):
@@ -1426,3 +1452,101 @@ class TestQuiesce(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTheDoubtOfAHolderThatCommitsAlone(FollowTestCase):
+    """keel#366: a holder that committed alone was cut off; it dropped
+    the VIP at its release time, but its PostgreSQL took writes for 57 s
+    into the cut, until a later follow stopped it. Now the mark of the
+    doubt stops it first, before the lock and before any ask of the
+    other member, and the follow does not start it again until a
+    renewal is confirmed"""
+
+    def setUp(self):
+        super().setUp()
+        self.pair_nodes()
+
+    def dropin(self, change) -> None:
+        path = os.path.join(self.all[0].root, PAIR_DROPIN)
+        with open(path, "w") as fob:
+            fob.write(change(dbpostgres.pair_dropin_text()))
+
+    def doubt(self) -> None:
+        vipstate.mark_unconfirmed(self.all[0].root, VIP, True)
+
+    def follow_watched(self, server: Server):
+        with mock.patch.object(dbfollow, "observe_database",
+                               wraps=dbfollow.observe_database) as observed:
+            found = self.follow(0, server)
+        return found, observed
+
+    def test_a_holder_that_commits_alone_is_stopped_first(self):
+        self.dropin(dbpostgres.alone_text)
+        self.doubt()
+        server = Server()
+        found, observed = self.follow_watched(server)
+        self.assertEqual(server.argv[0], ["systemctl", "stop", UNIT])
+        self.assertIn(dbpgalone.DOUBT_STOPPED.format(vip=VIP), found.lines)
+        self.assertFalse(observed.call_args.kwargs["start"])
+
+    def test_the_fallback_of_the_watch_counts_too(self):
+        self.dropin(dbpostgres.fallback_text)
+        self.doubt()
+        server = Server()
+        self.follow_watched(server)
+        self.assertEqual(server.argv[0], ["systemctl", "stop", UNIT])
+
+    def test_a_holder_whose_commits_wait_is_left_running(self):
+        """with the synchronous line a commit is acknowledged only once
+        the standby has it, so a cut holder acknowledges nothing"""
+        self.doubt()
+        server = Server()
+        found, observed = self.follow_watched(server)
+        self.assertFalse(any(one[:2] == ["systemctl", "stop"]
+                             for one in server.argv), server.argv)
+        self.assertTrue(observed.call_args.kwargs["start"])
+
+    def test_once_the_doubt_is_cleared_it_starts_again(self):
+        self.dropin(dbpostgres.alone_text)
+        server = Server()
+        found, observed = self.follow_watched(server)
+        self.assertFalse(any(one[:2] == ["systemctl", "stop"]
+                             for one in server.argv), server.argv)
+        self.assertTrue(observed.call_args.kwargs["start"])
+
+    def test_a_stop_that_fails_is_said(self):
+        self.dropin(dbpostgres.alone_text)
+        self.doubt()
+        found = dbfollow.Followed()
+        doc = self.all[0].node.document()
+        failing = mock.Mock(return_value=subprocess.CompletedProcess(
+            [], 1, b"", b"no unit"))
+        self.assertFalse(dbpgalone.fence_in_doubt(
+            self.all[0].root, doc, found, failing))
+        self.assertIn("could not be stopped", found.problem)
+
+    def test_the_replica_and_another_engine_are_never_stopped(self):
+        self.dropin(dbpostgres.alone_text)
+        vipstate.mark_unconfirmed(self.all[1].root, VIP, True)
+        found = dbfollow.Followed()
+        never = mock.Mock(side_effect=AssertionError("ran"))
+        self.assertFalse(dbpgalone.fence_in_doubt(
+            self.all[1].root, self.all[1].node.document(), found, never))
+        doc = self.all[0].node.document()
+        doc["database"]["server"]["engine"] = "mariadb"
+        self.assertFalse(dbpgalone.fence_in_doubt(
+            self.all[0].root, doc, found, never))
+
+    def test_a_spec_that_cannot_be_read_stops_nothing(self):
+        found = dbfollow.Followed()
+        with mock.patch.object(dbfollow, "Node",
+                               side_effect=ValueError("bad spec")):
+            dbfollow._fence_in_doubt(self.all[0].root, "x", found, None)
+        self.assertIsNone(found.problem)
+
+    def test_the_follow_of_the_holder_settles_the_statement(self):
+        with mock.patch("keel.system.dbpgalone.settle",
+                        return_value="settled") as settled:
+            found = self.follow(0, Server(streaming="1\n"))
+        settled.assert_called_once()
+        self.assertIn("settled", found.lines)

@@ -217,7 +217,7 @@ def rejoin(root: str, host: str, port: int, password: str, tls: str,
             _, problem = dbpgseed._probe(pgpass, host, port, runner, tls)
             if problem and "is itself a standby" in problem:
                 found.say(problem)
-                _waiting(root, host, port, found)
+                waiting(root, host, port, found)
                 return WAIT
             _forget_wait(root)
             if problem:
@@ -315,7 +315,7 @@ def _failed(root: str, unit: str, detail: str, found, runner) -> Outcome:
     return HALT
 
 
-def _waiting(root: str, host: str, port: int, found) -> None:
+def waiting(root: str, host: str, port: int, found) -> None:
     """The holder is not promoted yet: a failure, so the unit runs the
     follow again, and an alert once the wait outlasted the unit's bound"""
     since = _waited_since(root)

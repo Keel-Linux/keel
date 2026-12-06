@@ -80,6 +80,11 @@ do is also bounded by what each node checks, as defence in depth:
   turn. When it does not claim, it is fenced, still reseeding, or gone,
   and without the take-back the pair had no writable server until the
   operator came. The claim states that for the database (TAKEN_NOTE).
+- **a holder that commits alone stops the other node's claim**
+  (keel#366): it states so in etcd before it acknowledges a write that
+  the other node may lack (keel.mesh.vipalone), and fail_over does not
+  claim on the end of its lease while that statement stands; the claim's
+  transaction compares the statement's revision as read.
 
 The new holder also announces its claim on the members' channel, for the
 nodes that are not cloud advanced (0049, third round, point 4).
@@ -89,7 +94,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from keel.mesh import vipmsg, vipnet, vipnode
+from keel.mesh import vipalone, vipmsg, vipnet, vipnode
 from keel.mesh import vip as vipstate
 from keel.mesh.etcdclient import Client, EtcdError, absent, modified
 from keel.mesh.node import NodeError
@@ -216,14 +221,17 @@ FRESH = TTL / 2
 
 def claim(client: Client, mesh_id: str, vip: str, now: Seen,
           known: int, sign: Callable[[str, int, str], Claim],
-          clock: Callable[[], float]) -> tuple[Claim, str, float] | None:
+          clock: Callable[[], float], extra: list[dict] | None = None
+          ) -> tuple[Claim, str, float] | None:
     """A claim by compare-and-swap on the counter: a new lease, the
     claim `sign` makes with it, at the next epoch, written in one
     transaction that holds only when the counter is still at the
     revision read; the claim, its lease and when the lease was asked
     for, or None when another write came first. `known` is the epoch
-    this node holds. The holder key is written beside it, for show: no
-    decision reads it. Raises EtcdError, VipError.
+    this node holds; `extra` more comparisons the transaction needs (the
+    holder's statement that it commits alone, keel#366). The holder key
+    is written beside it, for show: no decision reads it. Raises
+    EtcdError, VipError.
 
     A transaction that etcd did not answer in time may have committed
     (keel#135). So before another try the counter is read: this node's
@@ -233,7 +241,8 @@ def claim(client: Client, mesh_id: str, vip: str, now: Seen,
     try, never a blind write. Every lease of a try that did not win is
     revoked, so a late transaction with it fails in etcd."""
     epoch = max(now.epoch.epoch if now.epoch else 0, known) + 1
-    compare = [modified(key_of(mesh_id, vip, EPOCH), now.revision)]
+    compare = [modified(key_of(mesh_id, vip, EPOCH), now.revision)] + \
+        list(extra or ())
     started = clock()
     tried: dict[str, tuple[Claim, float]] = {}
     current = None
@@ -512,6 +521,9 @@ class Controller:
         # still the counter's while it was fenced on it and its lease
         # gone, for the take-back (keel#360)
         self.taking: dict[str, float] = {}
+        # the lease whose end a holder's statement that it commits alone
+        # last stopped this node's claim of, said once (keel#366)
+        self.stopped: dict[str, str] = {}
         # the renewal each VIP's address last took its lifetime from
         self.lifted: dict[str, float] = {}
         # the VIPs whose doubt this process marked, and those whose mark
@@ -690,7 +702,23 @@ class Controller:
         expired = expected is not None and first >= expected - EARLY
         if not expired and moment - first < GRACE:
             return
-        self.claimed(facts, client, now, held, expired)
+        try:
+            statement, revision = vipalone.stated(client, facts.mesh_id, vip)
+        except EtcdError:
+            return
+        if vipalone.stops(statement, now.epoch.raw if now.epoch else None):
+            if self.stopped.get(vip) != lease:
+                self.stopped[vip] = lease
+                self.err(vipalone.STOPPED_SAID.format(vip=vip,
+                                                      epoch=held.epoch))
+            return
+        self.stopped.pop(vip, None)
+        # the statement as read: one written after this read fails the
+        # claim's transaction (keel#366)
+        key = vipalone.key(facts.mesh_id, vip)
+        self.claimed(facts, client, now, held, expired,
+                     extra=[modified(key, revision) if revision
+                            else absent(key)])
 
     def take_back(self, facts: Facts, client: Client,
                   keys: dict[str, Seen]) -> None:
@@ -751,15 +779,17 @@ class Controller:
 
     def claimed(self, facts: Facts, client: Client, now: Seen,
                 held: Held, expired: bool = False,
-                taken_back: bool = False) -> bool:
+                taken_back: bool = False,
+                extra: list[dict] | None = None) -> bool:
         """A claim at the next epoch; `expired` when the lease of `held`
         ran out at its due time, seen alive before: that states the old
         primary gone (keel#165), never a revoked lease or one of an
-        unknown end; `taken_back` for the take-back of keel#360"""
+        unknown end; `taken_back` for the take-back of keel#360; `extra`
+        more comparisons for the claim's transaction"""
         vip = held.vip
         try:
             made = claim(client, facts.mesh_id, vip, now, held.epoch,
-                         self.ops.sign, self.clock)
+                         self.ops.sign, self.clock, extra)
         except (EtcdError, VipError) as e:
             self.err(f"vip {vip}: the claim failed: {e}")
             return False

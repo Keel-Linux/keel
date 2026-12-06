@@ -222,12 +222,45 @@ def follow(root: str, spec: str, confirmed: bool, found: Followed,
            alone: bool = False) -> None:
     """One run at a time: keel-database-follow.service and keel database
     watch never interleave between the proof and SET read_only OFF"""
+    _fence_in_doubt(root, spec, found, runner)
     try:
         with dbreadonly.replication_locked(root):
             _follow(root, spec, confirmed, found, runner, output, wait, sleep,
                     alone)
     except TimeoutError as e:
         found.fail(str(e))
+
+
+def _fence_in_doubt(root: str, spec: str, found: Followed, runner) -> None:
+    """The holder in doubt fenced first: before the lock, which keel
+    database watch may hold, and before any ask of the other member,
+    which waits on a cut mesh (keel#366: the follow of the doubt took
+    13 s, and a PostgreSQL holder that committed alone took writes 57 s
+    into the cut). A PostgreSQL holder that commits alone is stopped; a
+    MariaDB holder is made read only with its clients ended (keel#195,
+    keel#186), well before its dump thread to a cut replica ends (about
+    12.6 s after the cut). The rest of the follow runs as before"""
+    from keel.system import dbpgalone
+    try:
+        doc = Node(root, spec).document()
+    except (NodeError, ValueError):
+        return
+    if dbpgalone.fence_in_doubt(root, doc, found, runner):
+        return
+    server = declared_server(doc)
+    if str(server.get("engine") or "") != "mariadb":
+        return
+    pair = dbpair.observe_pair(root, doc)
+    if pair is None or not vipstate.unconfirmed(root, pair.vip) or \
+            dbpair.role_of(pair, str(server.get("role") or "")) != PRIMARY:
+        return
+    problem = dbreadonly.fence(runner)
+    if problem:
+        found.fail(f"the server could not be made read only in the doubt"
+                   f" of {pair.vip}: {problem}")
+        return
+    found.say(f"read only first: the lease of {pair.vip} has had no renewal"
+              " the majority confirmed (keel#195, keel#366)" + FENCED)
 
 
 class Flip:
@@ -451,6 +484,10 @@ def _early_proof(root: str, doc: dict, output, wait: float,
         # the node that makes the mesh, before its first claim: its
         # server runs for the Take the VIP step (BR1 9365, keel 0.23.85)
         return None
+    from keel.system import dbpgalone
+    if dbpgalone.in_doubt(root, pair.vip):
+        # a holder that commits alone, in doubt: not started (keel#366)
+        return False
     return _proven(root, doc, output, wait, sleep)
 
 
