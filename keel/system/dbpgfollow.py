@@ -240,6 +240,9 @@ def _fenced_may_write(root: str, alone: bool) -> str | None:
     pair, or when the operator says the other member is gone:
 
     - keel database promote --old-primary-gone;
+    - the VIP controller's statement that this node took its own claim
+      back (keel#360): no node claimed after it, so no node took a
+      write after it, and the other member did not claim;
     - its divergence record names two system identifiers: the two
       clusters never shared a history (two initdb runs);
     - no divergence record and no role file: this node never had a role
@@ -248,6 +251,8 @@ def _fenced_may_write(root: str, alone: bool) -> str | None:
     if alone or gone_said(root):
         return ("keel database promote --old-primary-gone, or the expired"
                 " lease of the old primary, says the other member is gone")
+    if taken_back_said(root):
+        return TAKEN_BACK_WHY
     try:
         with open(os.path.join(root, DIVERGED)) as fob:
             recorded = json.load(fob)
@@ -301,14 +306,32 @@ def mark_alone(root: str) -> None:
            0o600)
 
 
+TAKEN_BACK_WHY = (
+    "the VIP controller took its claim back: no node claimed after this"
+    " node's claim, so no node took a write after it, and the other member"
+    " did not claim (keel#360)"
+)
+
+
 def gone_said(root: str) -> bool:
     """Whether a statement that the old primary is gone stands for this
     node's newest claim: the operator's (ALONE_MARK, no epoch), or the
     VIP controller's for the epoch of that claim (vip.GONE_NOTE,
     keel#165). A statement for another epoch is stale, and it is
     removed unused"""
+    return _said(root, (ALONE_MARK, vipstate.GONE_NOTE))
+
+
+def taken_back_said(root: str) -> bool:
+    """Whether the VIP controller's statement that this node took its
+    own claim back stands for this node's newest claim (vip.TAKEN_NOTE,
+    keel#360); a statement for another epoch is removed unused"""
+    return _said(root, (vipstate.TAKEN_NOTE,))
+
+
+def _said(root: str, relatives: tuple[str, ...]) -> bool:
     said = False
-    for relative in (ALONE_MARK, vipstate.GONE_NOTE):
+    for relative in relatives:
         try:
             with open(os.path.join(root, relative)) as fob:
                 text = fob.read()
@@ -331,7 +354,7 @@ def _newest_epoch(root: str) -> int:
 
 
 def unmark_alone(root: str) -> None:
-    for relative in (ALONE_MARK, vipstate.GONE_NOTE):
+    for relative in (ALONE_MARK, vipstate.GONE_NOTE, vipstate.TAKEN_NOTE):
         _remove(root, relative)
 
 
@@ -346,7 +369,7 @@ def _alone(root: str, alone: bool, found, runner) -> None:
     """The one exception to the pair's no-fallback rule (0054): with
     --old-primary-gone and no standby streaming, the holder commits
     alone; once a standby streams, the synchronous line is back"""
-    alone = alone or gone_said(root)
+    alone = alone or gone_said(root) or taken_back_said(root)
     streaming = standbys_streaming(runner)
     if streaming is None:
         return

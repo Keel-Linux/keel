@@ -179,8 +179,9 @@ with 409 and the epoch known.
 State, never the spec, one file per VIP under `/var/lib/keel/vip`,
 root's and 0600: the newest claim taken, verbatim; whether this node is
 **fenced** (it lost the VIP without letting it go: cut off, or away
-while another took it; it never claims it again by itself; a promote
-here clears it, and so does keel database follow on a PostgreSQL
+while another took it; it never claims it again by itself, except by
+the take-back of keel#360 when no node claimed after its own claim; a
+promote here clears it, and so does keel database follow on a PostgreSQL
 standby that is the holder's copy and caught up with it, after the
 confirmed reseed, keel#166); whether it **released** it when asked (a
 replica, not fenced); and with etcd the lease of its own claim. When the
@@ -414,6 +415,50 @@ which gives the lease an election timeout more). The address's lifetime
 makes the kernel drop it sooner, by 14 s after that renewal, also
 for a frozen process (a stopped container), which no controller can
 cover: `tests/test_vip_upgrade_netns.py` (d).
+
+### The old holder takes its VIP back (keel#360)
+
+In the real test of keel#358 on a PostgreSQL pair, the holder A's mesh
+was cut for 70 s while B was still reseeding after an earlier cut of
+its own. B was fenced, as a node with no full copy is, so it did not
+claim. A was cut past its release time, so its lease expired and it
+was fenced on its own claim. After the cut both nodes were fenced, and
+the pair had no writable server until `keel database promote
+--old-primary-gone` by hand.
+
+Now the controller of a node that is fenced on its own claim (not
+released) takes the VIP back when all of these are true for
+`TAKE_BACK` (21 s, below) in a row:
+
+- etcd answers this node with the majority: a read of the keys that
+  fails starts the wait again;
+- the counter still holds this node's own claim, byte for byte. No node
+  claimed after it, so no node took a write after it, and this node
+  holds every write of the pair;
+- the lease of that claim is gone (-1).
+
+`TAKE_BACK` is `GRACE` (19 s) and two turns of the controller. The other
+member claims within `GRACE` of the end of the lease when it can: it is
+then neither fenced nor released, so its copy was caught up (keel#166).
+So when it can claim, it claims first, and the old holder stays fenced
+(0049). When it does not claim, it is fenced (still reseeding, not
+caught up), released, or gone. The take-back is the counter's
+transaction on the revision read, at the next epoch, so a claim of the
+other member can only come first, never beside it: two holders cannot
+follow.
+
+The claim writes `/var/lib/keel/vip/taken-back` with its epoch first.
+The root half writes it only when the claim it held was its own and it
+was fenced on it. For PostgreSQL, keel database follow promotes the
+standby that follows nobody with no drain and commits alone until the
+other member streams ([docs/replication-postgresql.md](replication-postgresql.md)).
+A MariaDB holder that is read only and replicates from nobody is made
+writable after the wait for its replica, as after a restart (keel#242).
+The other member then follows the new claim and reseeds or rejoins from
+the old holder.
+
+A claim of the other member at a newer epoch stops the take-back for
+good: the counter then holds that claim.
 
 ### The holder's doubt (keel#195)
 

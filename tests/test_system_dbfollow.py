@@ -307,6 +307,27 @@ class TestThePrimary(FollowTestCase):
         self.assertGreaterEqual(self.monotonic() - started,
                                 dbfollow.REPLICA_WAIT)
 
+    def test_a_holder_that_took_its_claim_back_takes_writes(self):
+        """keel#360 on MariaDB: the old holder, fenced on its own claim,
+        found the other member behind it (its writes are errant there)
+        and stayed read only and unconnected. The VIP controller took the
+        claim back: this node holds every write, so it is made writable
+        after the wait for a replica, which has no full copy to give"""
+        self.pair_nodes()
+        dbfollow._write(self.all[0].root, dbfollow.DIVERGED, json.dumps(
+            {"errant": ["0-1-25"], "holder": address(1)}) + "\n", 0o644)
+        dbfollow._write(self.all[0].root, dbpair.ROLE_FILE,
+                        dbpair.role_text("replica", VIP), 0o644)
+        turns = int(dbfollow.REPLICA_WAIT / dbfollow.REPLICA_POLL) + 1
+        server = Server(read_only="ON", clients=(0,) * turns,
+                        binlog_state="0-1-25", binlog_pos="0-1-25")
+        found = self.follow(0, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertIn("SET GLOBAL read_only = OFF;\n", server.sent)
+        self.assertFalse(any("CHANGE MASTER" in one for one in server.sent))
+        self.assertIsNone(dbfollow.diverged(self.all[0].root))
+        self.assertIn("primary", self.role_file(0))
+
     def test_a_holder_that_lost_the_vip_while_it_waited_stays_read_only(self):
         self.pair_nodes()
         turns = int(dbfollow.REPLICA_WAIT / dbfollow.REPLICA_POLL) + 1
