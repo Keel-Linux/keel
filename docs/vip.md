@@ -427,15 +427,20 @@ the pair had no writable server until `keel database promote
 --old-primary-gone` by hand.
 
 Now the controller of a node that is fenced on its own claim (not
-released) takes the VIP back when all of these are true for
-`TAKE_BACK` (21 s, below) in a row:
+released) takes the VIP back when, for `TAKE_BACK` (21 s, below), no
+read of etcd has shown one of these false, and the read of the turn
+that claims, which needs the majority, shows them all true:
 
-- etcd answers this node with the majority: a read of the keys that
-  fails starts the wait again;
 - the counter still holds this node's own claim, byte for byte. No node
   claimed after it, so no node took a write after it, and this node
   holds every write of the pair;
 - the lease of that claim is gone (-1).
+
+A read that fails proves nothing, so it does not start the wait again:
+at 250 ms with loss, a call to etcd fails now and then, and with a
+wait that started again at each failure, a failure each 10 s kept the
+pair with no writable server (keel 0.23.123; the real test claimed
+32.5 s after the fence, not about 22 s).
 
 `TAKE_BACK` is `GRACE` (19 s) and two turns of the controller. The other
 member claims within `GRACE` of the end of the lease when it can: it is

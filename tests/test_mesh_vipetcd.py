@@ -1225,12 +1225,34 @@ class TestTheOldHolderTakesItBack(WithEtcd):
         self.assertTrue(vipnode.current(self.all[0], VIP).fenced)
         self.assertEqual(self.both, [])
 
-    def test_the_wait_starts_again_when_the_majority_goes_again(self):
+    def test_reads_that_fail_now_and_then_do_not_start_the_wait_again(self):
+        """at 250 ms with loss, a call to etcd fails now and then: a read
+        that fails proves nothing, so it does not start the wait again,
+        and the old holder still takes the VIP back"""
         self.the_360_order()
-        self.run_for(vipetcd.TAKE_BACK - 5)
-        self.cut.add(0)
+        began = self.monotonic()
+        for turn in range(120):
+            if turn % 10 == 9:
+                self.cut.add(0)
+            self.sleep(1.0)
+            self.turn()
+            self.cut.discard(0)
+            if self.carried(0):
+                break
+        self.assertTrue(self.carried(0), self.text(0))
+        self.assertLess(self.monotonic() - began, vipetcd.TAKE_BACK + 10)
+        self.assertEqual(self.both, [])
+
+    def test_a_read_that_shows_the_lease_alive_starts_the_wait_again(self):
+        """what a read shows decides: a lease alive again (renewed by its
+        ID by somebody) ends the wait, which starts again once it is gone"""
+        self.the_360_order()
         self.run_for(3)
-        self.cut.clear()
+        lease = vipnode.current(self.all[0], VIP).claim.lease
+        self.run_for(vipetcd.TAKE_BACK - 8)
+        self.kv.leases[lease] = self.monotonic() + 3
+        self.run_for(2)
+        self.assertFalse(self.carried(0))
         self.run_for(vipetcd.TAKE_BACK - 3)
         self.assertFalse(self.carried(0))
         self.assertIsNotNone(self.until_carried(0, 10))

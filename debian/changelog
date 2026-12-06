@@ -1,3 +1,15 @@
+keel (0.23.124) unstable; urgency=medium
+
+  * keel#360, a follow-up of 0.23.123: a read of etcd that fails no
+    longer starts the wait of the take-back again. Only a read that
+    shows a condition false (a newer claim, the lease alive, no longer
+    fenced) does. At 250 ms with loss a call to etcd fails now and then,
+    and a failure each 10 s kept the old holder from claiming at all.
+    The claim itself is still the counter's transaction on the revision
+    that the same turn read with the majority.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Sun, 06 Dec 2026 15:00:00 +0000
+
 keel (0.23.123) unstable; urgency=medium
 
   * keel#360: the old holder of a cloud advanced pair takes its VIP back
