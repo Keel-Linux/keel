@@ -36,6 +36,8 @@ appliance.vip:
 - **the web certificate** of the pair (decision 0045, section 12): the
   replica takes a copy of the primary's on the members' channel, and the
   renewal job runs on the primary only (keel.system.paircert);
+- **the token of the check address** (decision 0045, section 10 A): the
+  primary makes it, the replica copies it (keel.system.pairtoken);
 - **the role**, followed again when the server does not match the VIP's:
   a node whose VIP says replica and that replicates from nobody, with no
   divergence recorded (an old primary that came back while the holder
@@ -190,6 +192,11 @@ def watch(root: str, spec: str, out: Callable[[str], None],
     # the certificate of the pair on the replica, the renewal job on the
     # primary only (decision 0045, section 12)
     if not paircert.follow(root, doc, spec, pair, out, err):
+        code = exits.APPLY_FAILED
+    from keel.system import pairtoken
+    # the token of the check address on both nodes (decision 0045,
+    # section 10 A)
+    if not pairtoken.follow(root, spec, pair, out):
         code = exits.APPLY_FAILED
     from keel.system import filesync_watch
     # one alert per change of the set of counts, and one when every

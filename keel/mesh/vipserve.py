@@ -183,7 +183,7 @@ def of_the_pair(here: Here, message: vipmsg.Message, what: str) -> str:
 
 def shared(here: Here, message: vipmsg.Message) -> Answer:
     """A secret the pair shares, to the other member alone"""
-    from keel.system import anubiskey, dbsecret, paircert
+    from keel.system import anubiskey, dbsecret, paircert, pairtoken
     vip = of_the_pair(here, message, "ask a shared secret")
     name = message.body.get("name")
     if name not in vipmsg.SECRET_NAMES:
@@ -207,6 +207,13 @@ def shared(here: Here, message: vipmsg.Message) -> Answer:
         if value is None:
             raise Refusal(404, f"this node holds no {name} secret yet:"
                           " its first start of Anubis makes it")
+    elif name == pairtoken.NAME:
+        # decision 0045, section 10 A: the token of the check address,
+        # which the primary makes; public, but given as the others are
+        value = pairtoken.read(here.root)
+        if value is None:
+            raise Refusal(404, f"this node holds no {name} secret yet:"
+                          " the pair's primary makes it")
     else:
         value = dbsecret.read(here.root)
     if value is None:

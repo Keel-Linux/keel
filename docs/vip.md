@@ -529,6 +529,48 @@ the replica carried the VIP once the lease expired, 21 s after it, never
 both at once. Before, the frozen holder kept it until the replica's claim
 reached it: both carried it for 0.8 s.
 
+## The check address (decision 0045, section 10 A)
+
+Each node of a pair serves `https://<name>/.well-known/keel/primary`.
+The DNS servers of Keel DNS check it with `ifurlup`, and give the
+address of a node only while it answers 200 with the body
+`keel-primary <token>`. It answers 200 only when all of these are true
+at the time of the request:
+
+1. `/var/lib/keel/role` says `role=primary` for the VIP of the pair.
+2. The VIP is on `wg0`.
+3. The mark of the holder's doubt, `/var/lib/keel/vip/<vip>.unconfirmed`,
+   is not there.
+4. The newest claim this node knows is its own, not fenced and not
+   released.
+5. The database accepts writes: MariaDB `read_only` is off, or
+   PostgreSQL is not in recovery. A pair of files only has no database
+   to ask.
+
+The node must also hold the token of the pair. Otherwise the answer is
+503. It never redirects.
+
+`keel-primary-check.socket` listens on `/run/keel/primary-check.sock`.
+nginx of keel-web passes the request there before Anubis. At the first
+request, the socket starts `keel vip serve-check`. It examines the five
+conditions once each second, each command with a limit of 1 s, and keeps
+the last result. A request gets 200 only while the last result passed
+and is less than 3 s old. Thus a failure of keel gives a refusal, never
+two nodes with 200: a stopped responder gives nginx no answer (nginx
+then answers 503), a hung examination leaves a result that becomes too
+old, and an examination that fails is a refusal. keel writes no marker
+file for this, because a marker stays when keel stops.
+
+**The token** is a random value of the pair, in
+`/var/lib/keel/primary-check/token` (0600). It is public, because the
+body is public, but it is not the VIP. `keel database watch` makes it
+on the primary when there is none, and never replaces it. On the
+replica, it asks the other member for it on the members' channel (the
+shared secret `pair/check-token`) at each run while it has none, and
+once an hour after that. It takes the other member's value when it
+differs. A peer with an older keel refuses the name with 400, and the
+replica asks again later.
+
 ## What status, inspect and diff show
 
 `keel vip status`, also at the end of `keel mesh status`: each VIP this

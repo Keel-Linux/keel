@@ -1,0 +1,21 @@
+# keel vip serve-check (decision 0045, section 10 A): 200 with the token
+# of the pair only on its writable primary, else 503. Started by
+# keel-primary-check.socket at the first request. It examines the node
+# once each second and writes nothing. Root, to read the VIP's state and
+# ask the database as keel does.
+[Unit]
+Description=keel: answer the check address of a pair
+Requires=keel-primary-check.socket
+After=keel-primary-check.socket
+# never left failed: a crash in the second of an upgrade (two versions
+# of the modules on disk) starts again, and the socket stays usable
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/keel vip serve-check
+Restart=always
+RestartSec=1s
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
