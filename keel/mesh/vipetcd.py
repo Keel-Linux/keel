@@ -72,8 +72,9 @@ do is also bounded by what each node checks, as defence in depth:
   its own claim, its lease is gone, and the counter, read with the
   majority, still holds that claim byte for byte: no node claimed after
   it, so no node took a write after it, and it holds every write of the
-  pair. It claims, by the counter's transaction, only once these are
-  true for TAKE_BACK seconds in a row: the other member claims within
+  pair. It claims, by the counter's transaction, only once no read has
+  shown otherwise for TAKE_BACK seconds (a read that fails proves
+  nothing): the other member claims within
   GRACE of the end of the lease when it can (it is neither fenced nor
   released, so its copy was caught up, keel#166), and so has the first
   turn. When it does not claim, it is fenced, still reseeding, or gone,
@@ -637,8 +638,9 @@ class Controller:
             client = self.client()
             keys = seen(client, facts.mesh_id, self.err)
         except EtcdError:
-            # no majority now: the wait of a take-back starts again
-            self.taking.clear()
+            # a read that fails proves nothing: the wait of a take-back
+            # goes on, and only a read that shows a condition false
+            # starts it again (keel#360)
             return
         # the counter alone: the holder key is shown, and decides nothing
         for now in keys.values():
@@ -696,8 +698,10 @@ class Controller:
         claim (keel#360): the counter, read with the majority this turn,
         still holds that claim byte for byte, so no node claimed after
         it and no node took a write after it; its lease is gone; and
-        that has been so for TAKE_BACK seconds in a row, so the other
-        member, which claims within GRACE when it can, did not. The claim
+        no read has shown otherwise for TAKE_BACK seconds, so the other
+        member, which claims within GRACE when it can, did not. A read
+        that fails proves nothing and does not start the wait again: at
+        250 ms with loss, a call fails now and then. The claim
         is the counter's transaction at the next epoch on the revision
         read: a claim of the other member can only come first, never
         beside it"""
@@ -715,7 +719,6 @@ class Controller:
         try:
             ttl = client.time_to_live(held.claim.lease)
         except EtcdError:
-            self.taking.clear()
             return
         if not gone(ttl):
             self.taking.clear()
