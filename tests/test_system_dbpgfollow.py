@@ -1550,3 +1550,99 @@ class TestTheDoubtOfAHolderThatCommitsAlone(FollowTestCase):
             found = self.follow(0, Server(streaming="1\n"))
         settled.assert_called_once()
         self.assertIn("settled", found.lines)
+
+
+class TestTheDoubtBeforeThePromotion(FollowTestCase):
+    """keel#370, run 3 of the real test of keel#366: the follow of a
+    take-back started 2.6 s before the doubt mark. It did not see the
+    mark, promoted the fenced standby with no drain, and the pair
+    drop-in, empty since the earlier fallback, made it acknowledge 8
+    writes alone in doubt. Now the mark is read again just before the
+    promotion and before the holder commits alone, and the synchronous
+    line is back before the promotion, so the first write waits until
+    the statement is in etcd"""
+
+    FENCED = TestThePrimary.FENCED
+
+    def setUp(self):
+        super().setUp()
+        self.pair_nodes()
+        root = self.all[0].root
+        dbpgfollow._write(root, dbpair.ROLE_FILE,
+                          dbpair.role_text("replica", VIP), 0o644)
+        target = os.path.join(root, vipstate.TAKEN_NOTE)
+        epoch = vipnode.current(self.all[0], VIP).epoch
+        with open(target, "w") as fob:
+            fob.write(vipstate.taken_text(epoch - 1, epoch))
+        # the drop-in the earlier fallback left: commits with no standby
+        self.dropin = os.path.join(root, PAIR_DROPIN)
+        with open(self.dropin, "w") as fob:
+            fob.write(dbpostgres.fallback_text(
+                dbpostgres.pair_dropin_text()))
+
+    def text(self) -> str:
+        with open(self.dropin) as fob:
+            return fob.read()
+
+    def test_a_doubt_marked_during_the_run_stops_the_promotion(self):
+        real = dbpgfollow._fenced_may_write
+
+        def late(root, alone):
+            # the mark comes after the follow began: after its first step
+            vipstate.mark_unconfirmed(root, VIP, True)
+            return real(root, alone)
+        server = Server(**self.FENCED, streaming="0\n")
+        with mock.patch.object(dbpgfollow, "_fenced_may_write",
+                               side_effect=late):
+            found = self.follow(0, server)
+        self.assertFalse(any("pg_promote()" in one for one in server.sent))
+        self.assertIn("no renewal the majority confirmed", found.problem)
+
+    def test_a_doubt_stops_the_drained_promotion_too(self):
+        with open(self.dropin, "w") as fob:
+            fob.write(dbpostgres.pair_dropin_text())
+        vipstate.mark_unconfirmed(self.all[0].root, VIP, True)
+        server = Server(in_recovery=True, receiver="host=x",
+                        streaming="0\n")
+        found = self.follow(0, server)
+        self.assertFalse(any("pg_promote()" in one for one in server.sent))
+        self.assertIn("no renewal the majority confirmed",
+                      str(found.problem), found.lines)
+
+    def test_the_synchronous_line_is_back_before_the_promotion(self):
+        seen: list[str] = []
+        real = dbpgpromote.promote
+
+        def watched(root, *args, **kwargs):
+            seen.append(self.text())
+            return real(root, *args, **kwargs)
+        server = Server(**self.FENCED, streaming="0\n")
+        with mock.patch.object(dbpgpromote, "promote", side_effect=watched):
+            found = self.follow(0, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(dbpostgres.commits_alone(seen[0]) or
+                         dbpostgres.fell_back(seen[0]), seen[0])
+        # then the statement (no etcd here: nothing to state) and alone
+        self.assertTrue(dbpostgres.commits_alone(self.text()))
+
+    def test_a_doubt_before_the_holder_commits_alone_keeps_it_waiting(self):
+        real = dbpgalone.state
+
+        def late(root, vip):
+            vipstate.mark_unconfirmed(root, vip, True)
+            return real(root, vip)
+        server = Server(**self.FENCED, streaming="0\n")
+        with mock.patch.object(dbpgalone, "state", side_effect=late):
+            found = self.follow(0, server)
+        self.assertIn("no renewal the majority confirmed", found.problem)
+        self.assertFalse(dbpostgres.commits_alone(self.text()) or
+                         dbpostgres.fell_back(self.text()))
+
+    def test_a_synchronous_line_that_cannot_come_back_stops_it(self):
+        server = Server(**self.FENCED, streaming="0\n")
+        with mock.patch.object(dbpgfollow, "synchronous_again",
+                               return_value=("no reload", True)):
+            found = self.follow(0, server)
+        self.assertIn("no reload", found.problem)
+        self.assertFalse(any("pg_promote()" in one for one in server.sent))

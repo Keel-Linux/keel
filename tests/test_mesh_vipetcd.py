@@ -1518,3 +1518,155 @@ class TestAHolderThatCommitsAlone(WithEtcd):
         self.state()
         self.turn()
         self.assertNotIn("is not a claim", self.text(0) + self.text(1))
+
+
+class TestTheOperatorIsTold(WithEtcd):
+    """keel#368: a holder that commits alone and is then lost for good
+    left the other member with no claim and no alert; the pair had no
+    writable server until the operator looked. The controller now marks
+    the stop, through its root half, in the VIP's state directory, so
+    keel database follow (which can reach the monitor's channels) sends
+    one alert with the command. A planned keel vip promote respects the
+    statement too: it would discard what the holder acknowledged alone"""
+
+    cuttable = TestAHolderThatCommitsAlone.cuttable
+
+    def setUp(self):
+        super().setUp()
+        self.cut: set[int] = set()
+        self.controllers = [self.cuttable(i) for i in range(3)]
+
+    def stated_and_cut(self) -> str:
+        self.promote(0)
+        self.run_for(5)
+        lease = self.lease()
+        self.assertEqual(vipalone.state(
+            self.kv, MESH_HEX, VIP,
+            vipetcd.seen(self.kv, MESH_HEX)[VIP].epoch.raw), "")
+        self.cut.add(0)
+        self.run_for(70)
+        return lease
+
+    def test_the_stop_is_marked_once_for_the_follow(self):
+        with mock.patch.object(vipstate, "mark_stopped",
+                               wraps=vipstate.mark_stopped) as marked:
+            lease = self.stated_and_cut()
+        self.assertFalse(self.carried(1), self.text(1))
+        self.assertEqual(vipstate.stopped_note(self.all[1].root, VIP),
+                         (1, lease))
+        self.assertEqual(marked.call_count, 1)
+        self.assertIsNone(vipstate.stopped_note(self.all[0].root, VIP))
+
+    def test_a_mark_that_cannot_be_written_is_said_and_stops_nothing(self):
+        with mock.patch.object(vipstate, "mark_stopped",
+                               side_effect=OSError(30, "Read-only")):
+            self.stated_and_cut()
+        self.assertIn("not marked", self.text(1))
+        self.assertIn("stated that it commits alone", self.text(1))
+
+    def test_the_root_half_marks_only_the_claim_it_holds(self):
+        self.promote(0)
+        self.run_for(5)
+        ops = vipetcd.Ops(self.all[1])
+        lease = self.lease()
+        with self.assertRaises(VipError):
+            ops.stopped(VIP, 7, lease)
+        with self.assertRaises(VipError):
+            ops.stopped(VIP, 1, "another lease")
+        with self.assertRaises(VipError):
+            vipetcd.Ops(self.all[0]).stopped(VIP, 1, lease)
+        with self.assertRaises(VipError):
+            ops.stopped(address(5), 1, lease)
+        ops.stopped(VIP, 1, lease)
+        self.assertEqual(vipstate.stopped_note(self.all[1].root, VIP),
+                         (1, lease))
+        # the same mark again changes nothing: no run of the follow
+        self.assertFalse(vipstate.mark_stopped(self.all[1].root, VIP, 1,
+                                               lease))
+
+    def test_the_bridge_carries_the_mark(self):
+        import json
+
+        from keel.mesh import vipbridge
+        self.promote(0)
+        self.run_for(5)
+        answer = vipbridge.answered(vipetcd.Ops(self.all[1]), json.dumps({
+            "op": "stopped", "vip": VIP, "epoch": 1,
+            "lease": self.lease()}).encode())
+        self.assertEqual(answer, {"ok": None})
+        self.assertEqual(vipstate.stopped_note(self.all[1].root, VIP)[0], 1)
+        sent = []
+
+        class Sock:
+            pass
+        remote = vipbridge.Remote(Sock(), threading.Event())
+        with mock.patch.object(remote, "ask",
+                               side_effect=lambda op, **body:
+                               sent.append((op, body))):
+            remote.stopped(VIP, 1, "l")
+        self.assertEqual(sent, [("stopped", {"vip": VIP, "epoch": 1,
+                                             "lease": "l"})])
+
+    def test_an_older_root_half_does_not_break_the_turn(self):
+        with mock.patch.object(vipetcd.Ops, "stopped",
+                               side_effect=VipError(
+                                   "unknown operation 'stopped'")):
+            self.stated_and_cut()
+        self.assertFalse(self.carried(1))
+        self.assertIn("not marked", self.text(1))
+
+    def test_a_planned_promote_respects_the_statement(self):
+        self.promote(0)
+        self.run_for(5)
+        self.assertEqual(vipalone.state(
+            self.kv, MESH_HEX, VIP,
+            vipetcd.seen(self.kv, MESH_HEX)[VIP].epoch.raw), "")
+        code, said = self.promote(1)
+        self.assertEqual(code, exits.MESH_REFUSED, said)
+        self.assertIn("commits alone", said)
+        self.assertIn("--old-primary-gone", said)
+        self.assertIn("Nothing was changed", said)
+        self.run_for(3)
+        self.assertEqual(self.holds(), [0])
+        self.assertEqual(vipnode.current(self.all[0], VIP).epoch, 1)
+
+    def test_a_statement_that_cannot_be_read_refuses_the_promote(self):
+        self.promote(0)
+        self.run_for(5)
+        with mock.patch.object(vipalone, "stated",
+                               side_effect=vipetcd.EtcdError("timed out")):
+            code, said = self.promote(1)
+        self.assertEqual(code, exits.MESH_REFUSED, said)
+        self.assertIn("timed out", said)
+        self.assertEqual(self.holds(), [0])
+
+    def test_with_no_statement_a_planned_promote_moves(self):
+        self.promote(0)
+        self.run_for(5)
+        code, said = self.promote(1)
+        self.assertEqual(code, exits.OK, said)
+        self.assertEqual(self.holds(), [1])
+
+    def test_a_statement_written_after_the_read_fails_the_promote(self):
+        self.promote(0)
+        self.run_for(5)
+        real = vipetcd.claim
+
+        def late(client, mesh_id, vip, now, known, sign, clock,
+                 extra=None, restate=None):
+            # the holder states it between the promote's read and its
+            # claim: the claim's transaction compares the read
+            vipalone.state(self.kv, MESH_HEX, VIP, now.epoch.raw)
+            return real(client, mesh_id, vip, now, known, sign, clock,
+                        extra, restate)
+        with mock.patch.object(vipetcd, "claim", side_effect=late):
+            code, said = self.promote(1)
+        self.assertNotEqual(code, exits.OK, said)
+        self.assertNotIn(1, self.holds())
+
+    def test_the_old_primary_gone_claims_over_the_statement(self):
+        lease = self.stated_and_cut()
+        self.assertTrue(lease)
+        code, said = self.promote(1, gone=True)
+        self.assertEqual(code, exits.OK, said)
+        self.assertIn(1, self.holds())

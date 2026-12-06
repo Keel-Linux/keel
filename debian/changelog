@@ -1,3 +1,27 @@
+keel (0.23.127) unstable; urgency=medium
+
+  * keel#368: when the statement of a PostgreSQL holder that commits alone
+    stopped the other member's claim and the holder was then lost for
+    good, the other member did not move and sent no alert. Its
+    controller now marks the stop in the VIP's state directory through
+    its root half, and keel database follow (and keel database watch, as
+    a retry) sends one alert for the epoch and lease through the
+    monitor's channels, with the case (decision 0045, section 11, limit
+    2) and the command keel database promote --old-primary-gone. The node
+    never claims by itself.
+  * keel#368: a planned keel vip promote (and keel database promote)
+    without --old-primary-gone refuses, and changes nothing, while the
+    holder's statement holds the counter's claim; the claim's
+    transaction compares the statement as read.
+  * keel#370: a follow that started before the doubt mark promoted a
+    fenced standby in doubt, and its empty pair drop-in made it
+    acknowledge writes alone. The follow now reads the mark again just
+    before a promotion and before it commits alone, writes the
+    synchronous line back before a promotion, and runs again (at most
+    twice) when the VIP's state changed during a run.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Sun, 06 Dec 2026 23:30:00 +0000
+
 keel (0.23.126) unstable; urgency=medium
 
   * keel#366, a follow-up of 0.23.125: the take-back of keel#360 and the

@@ -223,12 +223,49 @@ def follow(root: str, spec: str, confirmed: bool, found: Followed,
     """One run at a time: keel-database-follow.service and keel database
     watch never interleave between the proof and SET read_only OFF"""
     _fence_in_doubt(root, spec, found, runner)
+    _alert_stopped(root, spec, found)
     try:
         with dbreadonly.replication_locked(root):
             _follow(root, spec, confirmed, found, runner, output, wait, sleep,
                     alone)
     except TimeoutError as e:
         found.fail(str(e))
+
+
+# how many more runs keel database follow makes when the VIP's state
+# changed during a run (keel#370): keel-database-follow.path starts no run
+# for a change that comes while the unit is active, and the follow itself
+# writes there (the fence cleared, a statement used), so the runs are few
+AGAIN = 2
+
+
+def follow_settled(root: str, spec: str, confirmed: bool, found: Followed,
+                   follow_once: Callable[..., None] | None = None) -> None:
+    """keel database follow as keel-database-follow.service runs it: once,
+    and again while the VIP's state directory changed during the run (a
+    doubt marked, a claim taken), at most AGAIN more times. The result is
+    the last run's"""
+    once = follow_once or follow
+    for turn in range(AGAIN + 1):
+        before = vipstate.signature(root)
+        found.problem = None
+        once(root, spec, confirmed, found)
+        if vipstate.signature(root) == before or turn == AGAIN:
+            return
+        found.say("the VIP's state changed during this run: following"
+                  " again (keel#370)")
+
+
+def _alert_stopped(root: str, spec: str, found: Followed) -> None:
+    """The alert of keel#368, before the lock and before any ask of the
+    holder, which is gone: the holder's statement that it commits alone
+    stopped this node's claim (keel.system.dbstopped)"""
+    from keel.system import dbstopped
+    try:
+        doc = Node(root, spec).document()
+        dbstopped.alert(root, doc, found.say)
+    except (NodeError, ValueError, OSError) as e:
+        found.say(f"{dbstopped.CHECK}: no alert ({e})")
 
 
 def _fence_in_doubt(root: str, spec: str, found: Followed, runner) -> None:
