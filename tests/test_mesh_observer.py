@@ -688,3 +688,88 @@ class TestTheEdges(Formed):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMeshStatusOfAClient(Formed):
+    """keel mesh status on an observer that is no etcd member (keel#379):
+    it is an etcd client of the voters, never 'not formed'"""
+
+    def certified(self):
+        etcdstate.write(self.d.root, etcdstate.HOLDER, address(0) + "\n")
+        observer.ensure_certificate(self.d)
+
+    def test_the_text_names_the_client_and_the_voters(self):
+        from keel.mesh import etcdcare
+        self.certified()
+        with mock.patch("keel.mesh.observer.client",
+                        return_value=self.fake):
+            found = "\n".join(etcdcare.status(self.d))
+        self.assertNotIn("not formed", found)
+        self.assertNotIn("etcd form", found)
+        self.assertIn("an observer, no etcd member", found)
+        self.assertIn("client of 3 voter(s)", found)
+        for i in range(3):
+            self.assertIn(f"{address(i)}: healthy", found)
+
+    def test_a_voter_that_does_not_answer_is_named(self):
+        from keel.mesh import etcdcare
+        self.certified()
+        self.fake.healthy[etcdstate.client_url(address(1))] = (
+            False, "context deadline exceeded")
+        with mock.patch("keel.mesh.observer.client",
+                        return_value=self.fake):
+            found = "\n".join(etcdcare.status(self.d))
+        self.assertIn(f"{address(1)}: not healthy (context deadline"
+                      " exceeded)", found)
+
+    def test_before_the_certificate_the_text_says_it_waits(self):
+        from keel.mesh import etcdcare
+        found = "\n".join(etcdcare.status(self.d))
+        self.assertNotIn("not formed", found)
+        self.assertIn("an observer, no etcd member", found)
+        self.assertIn("no observer certificate yet", found)
+
+    def test_off_the_live_system_etcd_is_not_asked(self):
+        from keel.mesh import etcdcare
+        self.certified()
+        with mock.patch("keel.mesh.observer.client",
+                        side_effect=AssertionError("asked")):
+            found = "\n".join(etcdcare.status(self.d, live=False))
+        self.assertIn("client of 3 voter(s)", found)
+
+    def test_the_witness_stays_a_member(self):
+        from keel.mesh import etcdcare
+        observer.mark(self.c.root)
+        self.assertNotIn("no etcd member",
+                         "\n".join(etcdcare.status(self.c, live=False)))
+
+    def test_the_report_says_client_and_counts_the_voters(self):
+        from keel.mesh import contract, etcdcare
+        self.certified()
+        self.fake.healthy[etcdstate.client_url(address(2))] = (False, "x")
+        with mock.patch("keel.mesh.observer.client",
+                        return_value=self.fake):
+            found = etcdcare.report(self.d)
+        self.assertEqual((found["state"], found["voters"],
+                          found["healthy_voters"], found["learners"]),
+                         ("client", 3, 2, 0))
+        self.assertEqual([one["address"] for one in found["members"]],
+                         [address(i) for i in range(3)])
+        self.assertFalse(found["members"][2]["healthy"])
+        mesh = {"in_mesh": True, "members": [{"reachable": True}],
+                "etcd": found}
+        self.assertFalse(contract.ready(mesh, "cloud_advanced"))
+        self.fake.healthy.clear()
+        with mock.patch("keel.mesh.observer.client",
+                        return_value=self.fake):
+            mesh["etcd"] = etcdcare.report(self.d)
+        self.assertTrue(contract.ready(mesh, "cloud_advanced"))
+
+    def test_the_report_before_the_certificate(self):
+        from keel.mesh import etcdcare
+        found = etcdcare.report(self.d)
+        self.assertEqual(found["state"], "client")
+        self.assertIn("no observer certificate yet", found["why"])
+        self.assertEqual(found["healthy_voters"], None)
+        found = etcdcare.report(self.d, live=False)
+        self.assertEqual((found["state"], found["why"]), ("client", None))

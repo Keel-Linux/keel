@@ -27,6 +27,11 @@ from test_etcd_netns import etcd_dir
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DRIVER = os.path.join(REPO, "tests", "etcd_auth_netns.py")
+# the longest from the start of the move to a member's first sample, and
+# from its last sample to the end of the window: one sample is a status
+# and a read, 3 s of timeout each, then a pause of 1 s, so 7 s and the
+# starts of etcdctl on a loaded runner
+SAMPLE_SPAN_S = 15
 
 
 class TestTheLiveLayoutMoved(unittest.TestCase):
@@ -110,8 +115,13 @@ class TestTheLiveLayoutMoved(unittest.TestCase):
         quorum = self.found["during"]["quorum"]
         for name, seen in quorum.items():
             with self.subTest(member=name):
-                self.assertGreater(seen["samples"],
-                                   self.found["reissue_s"] // 2, seen)
+                # the samples span the move: a raft term only grows, so
+                # one term from the first sample to the last proves that
+                # no election came between them, however many samples
+                # a loaded runner allows in the window (keel#352: 45
+                # samples in 110 s against "more than one each 2 s")
+                self.assertLessEqual(seen["first_s"], SAMPLE_SPAN_S, seen)
+                self.assertLessEqual(seen["last_s"], SAMPLE_SPAN_S, seen)
                 # one leader, one term: nothing restarted, no election
                 self.assertEqual(len(seen["leaders"]), 1, seen)
                 self.assertEqual(len(seen["terms"]), 1, seen)

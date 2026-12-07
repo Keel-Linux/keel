@@ -1,4 +1,4 @@
-keel (0.23.129) unstable; urgency=medium
+keel (0.23.141) unstable; urgency=medium
 
   * Decision 0101, item 3: the Patroni path for a PostgreSQL database,
     selected per database by database.server.replication.manager:
@@ -46,6 +46,17 @@ keel (0.23.129) unstable; urgency=medium
     between the copies.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
+
+keel (0.23.133) unstable; urgency=medium
+
+  * keel#379: keel mesh status on an observer that is no etcd member
+    says that it reads and writes etcd as a client of the voters, and
+    gives each voter and whether it answers the observer's certificate,
+    never 'etcd: not formed' and never 'keel mesh etcd form'. keel mesh
+    status --json gives etcd.state "client", with the voters it knows and
+    those that answer; ready is true there with 3 healthy voters.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 14:00:00 +0000
 
 keel (0.23.128) unstable; urgency=medium
 

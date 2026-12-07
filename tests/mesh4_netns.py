@@ -191,7 +191,8 @@ def inviter() -> None:
                                start=Spawned)
     codes: list[int] = []
     thread = threading.Thread(target=lambda: codes.append(
-        inviting.serve_invite(serving, parse(token, utcnow()).invite_id)))
+        inviting.serve_invite(serving, parse(token, utcnow()).invite_id)),
+        daemon=True)
     thread.start()
     listening(f"{LINKS['D']}::1", 51902)
     d_process = run_joiner(pids["D"], token, "D", "serve")

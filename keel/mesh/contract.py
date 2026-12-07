@@ -80,7 +80,8 @@ def vip(root: str, doc: dict, pending: list[dict]) -> dict:
 
 def ready(found: dict, mode: str | None) -> bool:
     """In the mesh, with members, every one reachable; in cloud advanced,
-    etcd formed with 3 voters or more, every one healthy"""
+    etcd formed (or, on an observer, reached as a client) with 3 voters
+    or more, every one healthy"""
     members = found["members"]
     if not found["in_mesh"] or not members or \
             not all(one["reachable"] for one in members):
@@ -88,6 +89,8 @@ def ready(found: dict, mode: str | None) -> bool:
     if mode != "cloud_advanced":
         return True
     found_etcd = found["etcd"]
-    return found_etcd["state"] == "formed" and \
+    # an observer that is no etcd member reads the voters as a client
+    # (keel#379): ready when it reaches 3 healthy voters
+    return found_etcd["state"] in ("formed", "client") and \
         (found_etcd["voters"] or 0) >= etcd.QUORUM_AT and \
         found_etcd["healthy_voters"] == found_etcd["voters"]
