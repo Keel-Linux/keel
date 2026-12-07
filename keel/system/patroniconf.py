@@ -155,6 +155,25 @@ def other_centre_names(patroni: dict) -> list[str]:
             if str(one["centre"]) != str(patroni["primary_centre"])]
 
 
+def nearest_gateways(patroni: dict) -> list[str]:
+    """etcd.hosts, this copy's own gateway first, then the gateways of
+    the other copies of its centre, then the rest in the spec's order.
+    Patroni reads etcd's version from the first host only when it
+    starts and exits when that host does not answer: with a2's gateway
+    first, b1 did not start alone after the loss of centre A although b1
+    and c held etcd's majority (real test of 2026-12-07)"""
+    hosts = [str(one) for one in patroni["etcd"]["hosts"]]
+    own = own_copy(patroni)
+    centre = [str(one["address"]) for one in patroni["copies"]
+              if str(one["centre"]) == str(own["centre"])]
+
+    def rank(address: str) -> int:
+        if address == str(own["address"]):
+            return 0
+        return 1 if address in centre else 2
+    return sorted(hosts, key=rank)
+
+
 def allowlist(patroni: dict) -> list[str]:
     """Who may call the unsafe calls of Patroni's REST API: the copies
     and the loopback, each a /128"""
@@ -222,8 +241,8 @@ def render(patroni: dict, replication_password: str, etcd_password: str,
             "allowlist_include_members": True,
         },
         "etcd3": {
-            "hosts": [_host(str(one), GATEWAY_PORT)
-                      for one in patroni["etcd"]["hosts"]],
+            "hosts": [_host(one, GATEWAY_PORT)
+                      for one in nearest_gateways(patroni)],
             "protocol": "https",
             # the hosts are the gateway listeners: without this Patroni
             # asks etcd for its members and then uses their client URLs,

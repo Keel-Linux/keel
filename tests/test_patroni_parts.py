@@ -126,6 +126,37 @@ class TestOneVoterPerCentre(unittest.TestCase):
         self.assertIn(f"[{C1}]:{patroniconf.GATEWAY_PORT}", left)
 
 
+class TestTheFirstGatewayIsTheNearest(unittest.TestCase):
+    """Patroni 4.0.7 reads etcd's version from the first host only when
+    it starts, and exits when that host does not answer. In the real
+    test of 2026-12-07, b1 started alone after the loss of centre A with
+    a2's gateway first: Patroni restarted each 11 s and never ran, while
+    b1 and c held etcd's majority"""
+
+    def gateway(self, address: str) -> str:
+        return f"[{address}]:{patroniconf.GATEWAY_PORT}"
+
+    def test_a_voter_names_its_own_gateway_first(self):
+        hosts = rendered("b1")["etcd3"]["hosts"]
+        self.assertEqual(hosts[0], self.gateway(B1))
+        self.assertEqual(sorted(hosts), sorted(
+            self.gateway(one) for one in (A2, B1, C1)))
+
+    def test_a_copy_that_is_no_voter_names_its_centre_s_voter_first(self):
+        found = mapping("a1")
+        found["etcd"]["hosts"] = [B1, C1, A2]
+        text = patroniconf.render(found, "rep", "etc", True, [A1])
+        hosts = yaml.safe_load(text)["etcd3"]["hosts"]
+        self.assertEqual(hosts, [self.gateway(one) for one in (A2, B1, C1)])
+
+    def test_the_tie_breaker_keeps_its_place_after_the_copies(self):
+        found = mapping("b1")
+        found["etcd"]["hosts"] = [C1, A2, B1]
+        text = patroniconf.render(found, "rep", "etc", True, [B1])
+        hosts = yaml.safe_load(text)["etcd3"]["hosts"]
+        self.assertEqual(hosts, [self.gateway(one) for one in (B1, C1, A2)])
+
+
 class TestRestAllowlist(unittest.TestCase):
     """Issue 391, item 1: a mesh peer that is not a copy may not PATCH
     the configuration, switch over or restart"""
