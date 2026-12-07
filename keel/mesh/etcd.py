@@ -342,8 +342,14 @@ def join_request(etcd: Etcd) -> Request | None:
             return None
         if observer.client_only(etcd.root, doc):
             # an observer is no etcd member: it reads and writes as a
-            # client of the voters (decision 0045, section 11; keel#372)
-            etcd.err("etcd: this node is an observer; it joins etcd as a"
+            # client of the voters (decision 0045, section 11; keel#372),
+            # and so is the second copy of a centre (keel#391)
+            from keel.spec import validate_patroni
+            etcd.err("etcd: this copy of a Patroni database is no etcd"
+                     " voter, by the rule of one voter per centre; it"
+                     " joins etcd as a client"
+                     if validate_patroni.client_only(doc) else
+                     "etcd: this node is an observer; it joins etcd as a"
                      " client, never as a member")
             return None
         csr = etcdstate.member_request(etcd.root)

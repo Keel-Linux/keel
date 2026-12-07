@@ -108,7 +108,11 @@ def etcd_user(scope: str) -> str:
 
 
 def data_dir(scope: str) -> str:
-    return f"/var/lib/postgresql/{PG_VERSION}/{scope}"
+    """Patroni's data directory, never the one of a Debian cluster: with
+    scope main, /var/lib/postgresql/17/main is Debian's 17/main, whose
+    configuration is in /etc/postgresql, and Patroni failed to start it
+    (real test of 2026-12-07)"""
+    return f"/var/lib/postgresql/{PG_VERSION}/patroni-{scope}"
 
 
 def centres(patroni: dict) -> dict[str, list[str]]:

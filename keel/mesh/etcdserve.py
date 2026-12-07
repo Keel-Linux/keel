@@ -442,6 +442,14 @@ def patroni_signed(member: Etcd, csr: str, address: str, key: str,
                f" asked by the copy {address}")
     for line in etcdauth.reconcile(member, client):
         member.err(f"etcd: {line}")
+    if not client.auth_enabled():
+        # Patroni logs in with its user, and etcd refuses a login while
+        # its auth is off: Patroni then waits with no error (real test of
+        # 2026-12-07)
+        raise StateError("etcd's auth is off, so Patroni cannot log in"
+                         " with its user: keel mesh etcd reissue on the"
+                         " root's holder turns it on; the copy asks again"
+                         " at its next apply")
     found = etcdstate.patroni_grant(member.root, csr, address, scope, key)
     member.err(f"etcd: Patroni's certificate for {address} ({scope})"
                " signed with the root")

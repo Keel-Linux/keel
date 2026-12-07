@@ -30,6 +30,14 @@ keel (0.23.150) unstable; urgency=medium
     synchronous standby. The check address (0045, section 10 A) of a
     copy answers 200 only on the leader that carries the VIP and takes
     writes, with a token from the spec.
+  * Found on the real nodes of 2026-12-07: Patroni's data directory is
+    /var/lib/postgresql/17/patroni-<scope>, so the scope main no longer
+    takes Debian's cluster 17/main; the root's holder signs Patroni's
+    certificate only when etcd's auth is on, and says that keel mesh
+    etcd reissue turns it on (with auth off, Patroni waited with no
+    error); the join of the second copy of a centre says it is no etcd
+    voter by the rule of one voter per centre, not that it is an
+    observer.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 16:00:00 +0000
 

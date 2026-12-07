@@ -313,7 +313,8 @@ HOLDER = "fd71:8::1"
 class FakeEtcd:
     """The calls of etcdauth.converge and of the Patroni user, kept"""
 
-    def __init__(self):
+    def __init__(self, auth: bool = True):
+        self.auth = auth
         self.users_ = {"root": {"root"}}
         self.roles_ = {"root": set()}
         self.passwords = {}
@@ -358,6 +359,9 @@ class FakeEtcd:
 
     def user_passwd(self, user, password):
         self.passwords[user] = password
+
+    def auth_enabled(self):
+        return self.auth
 
 
 def subject_of(certificate: str) -> str:
@@ -620,6 +624,27 @@ class TestTheHolderSignsForACopy(unittest.TestCase):
         self.assertEqual(etcdauth.patroni_scopes(holder),
                          {"main": (A1, A2, B1)})
 
+    def test_with_etcds_auth_off_the_holder_signs_nothing_and_says_why(self):
+        # real test of 2026-12-07: auth off, Patroni logged "waiting on
+        # etcd" with no error until keel mesh etcd reissue turned it on
+        holder = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", holder])
+        etcdstate.make_root(holder, MESH, HOLDER)
+        etcd = FakeEtcd(auth=False)
+        member = mock.Mock(root=holder, admin=lambda: etcd, err=[].append)
+        key = os.path.join(holder, "k")
+        with open(key, "w") as fob:
+            fob.write(etcdpki.new_key())
+        with mock.patch.object(etcdstate, "cluster", return_value=object()), \
+                mock.patch.object(etcdauth, "reconcile", return_value=[]), \
+                mock.patch.object(etcdstate, "patroni_grant") as grant:
+            with self.assertRaises(StateError) as found:
+                etcdserve.patroni_signed(
+                    member, etcdpki.request(key), A1, self.KEY, "main",
+                    (A1, A2, B1), "s3cret")
+        self.assertIn("keel mesh etcd reissue", str(found.exception))
+        grant.assert_not_called()
+
 
 # ---- issue 391, item 5: the moves go through Patroni's API ----
 
@@ -858,3 +883,29 @@ class TestMeshStatusOfTheSecondCopy(unittest.TestCase):
         self.assertIn("no etcd voter", found[0])
         self.assertIn("one voter per centre", found[0])
         self.assertNotIn("not formed", found[0])
+
+
+class TestTheDataDirectoryIsPatronis(unittest.TestCase):
+    def test_scope_main_does_not_take_debians_cluster_17_main(self):
+        # real test of 2026-12-07: with scope main, Patroni found
+        # Debian's /var/lib/postgresql/17/main and failed to start it
+        found = rendered()["postgresql"]["data_dir"]
+        self.assertNotEqual(found, "/var/lib/postgresql/17/main")
+        self.assertEqual(found, "/var/lib/postgresql/17/patroni-main")
+
+    def test_no_scope_names_a_debian_cluster_directory(self):
+        self.assertTrue(patroniconf.data_dir("x").startswith(
+            "/var/lib/postgresql/17/patroni-"))
+
+
+class TestTheJoinOfTheSecondCopy(unittest.TestCase):
+    def test_the_join_says_it_is_no_voter_by_the_rule_not_an_observer(self):
+        from keel.mesh import etcd as etcdmod
+        said = []
+        here = mock.Mock(root="/nonexistent", err=said.append)
+        here.node.document.return_value = node("a1", "disabled")
+        with mock.patch.object(etcdmod, "ready", return_value=True):
+            self.assertIsNone(etcdmod.join_request(here))
+        self.assertEqual(len(said), 1)
+        self.assertIn("one voter per centre", said[0])
+        self.assertNotIn("observer", said[0])
