@@ -198,7 +198,7 @@ class TestConf(unittest.TestCase):
         self.assertIn("host all all fd71:8::/64 scram-sha-256",
                       self.render(patroni)["postgresql"]["pg_hba"])
         listen = self.render()["postgresql"]["listen"]
-        self.assertEqual(listen, f"{A1},::1:5432")
+        self.assertEqual(listen, f"{A1},::1,{VIP}:5432")
 
     def test_the_watchdog_is_off_in_a_container_and_required_on_a_vm(self):
         self.assertEqual(self.render()["watchdog"], {"mode": "off"})
@@ -252,6 +252,16 @@ class TestPlan(unittest.TestCase):
                       [one.argv for one in actions if isinstance(one, Run)])
         self.assertFalse(any("softdog" in str(one) for one in actions))
         self.assertIn(dbpatroni.DROP_IN, [one.path for one in written])
+
+    def test_the_vip_is_bound_before_it_is_carried(self):
+        actions = self.actions(self.observe())
+        self.assertIn(("sysctl", "-q", "-w", "net.ipv6.ip_nonlocal_bind=1"),
+                      [one.argv for one in actions if isinstance(one, Run)])
+        self.touch("proc/sys/net/ipv6/ip_nonlocal_bind", "1\n")
+        actions = self.actions(self.observe())
+        self.assertNotIn(("sysctl", "-q", "-w",
+                          "net.ipv6.ip_nonlocal_bind=1"),
+                         [one.argv for one in actions if isinstance(one, Run)])
 
     def test_on_a_vm_softdog_is_loaded(self):
         actions = self.actions(self.observe(container=False))

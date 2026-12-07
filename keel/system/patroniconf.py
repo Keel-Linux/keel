@@ -145,7 +145,12 @@ def render(patroni: dict, replication_password: str, etcd_password: str,
     """The text of /etc/patroni/<scope>.yml for this node's copy"""
     scope, name = str(patroni["scope"]), str(patroni["name"])
     address = str(own_copy(patroni)["address"])
-    addresses = list(dict.fromkeys([*(str(one) for one in listen), "::1"]))
+    # the VIP too, bound before it is carried (net.ipv6.ip_nonlocal_bind,
+    # keel.system.dbpatroni): without it the leader refused every
+    # connection to the VIP in the real test
+    vip = [str(patroni["vip"])] if patroni.get("vip") else []
+    addresses = list(dict.fromkeys([*(str(one) for one in listen), "::1",
+                                    *vip]))
     doc = {
         "scope": scope,
         "namespace": NAMESPACE,

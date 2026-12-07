@@ -14,6 +14,8 @@ runs for it. Patroni does them. What keel does, each apply:
   certificate of Patroni for etcd is missing;
 - stops Debian's own cluster `17/main` and sets it to `disabled`, since
   Patroni's server takes the same port. Its data stays;
+- with a VIP, sets net.ipv6.ip_nonlocal_bind, so each copy's server
+  binds the VIP before it carries it (as on a keel pair);
 - writes a drop-in for `patroni@.service`: Restart=always, after wg0.
   Debian's unit does not restart Patroni, and Patroni exits when no etcd
   member answers at its start;
@@ -37,6 +39,7 @@ from dataclasses import dataclass
 from keel.spec.errors import SpecError
 from keel.spec.secretstore import resolve_secret
 from keel.spec.validate_patroni import PATRONI, manager
+from keel.system import dbpostgres
 from keel.system import patroniconf as conf
 from keel.system.actions import Attempt, MakeDir, Note, Refuse, Run, Step, WriteFile
 
@@ -78,6 +81,7 @@ class PatroniState:
     main_start: str | None
     enabled: bool
     cert_present: bool
+    nonlocal_bind: str | None = None
     replication_password: str | None = None
     etcd_password: str | None = None
     problem: str = ""
@@ -133,6 +137,7 @@ def observe_patroni(root: str, doc: dict,
         container=in_container() if container is None else container,
         current=_read(root, conf.config_path(scope)),
         drop_in=_read(root, DROP_IN),
+        nonlocal_bind=_read(root, dbpostgres.NONLOCAL_BIND_LIVE),
         main_start=_read(root, MAIN_START),
         enabled=exists("etc/systemd/system/multi-user.target.wants/"
                        f"patroni@{scope}.service"),
@@ -169,6 +174,15 @@ def plan_patroni(state: PatroniState | None) -> list[Step]:
             Run(("modprobe", "softdog"), "load softdog for Patroni"),
             Run(("udevadm", "trigger", "--subsystem-match=watchdog"),
                 "give /dev/watchdog to postgres"),
+        ]
+    if state.patroni.get("vip") and \
+            (state.nonlocal_bind or "").strip() != "1":
+        actions += [
+            WriteFile(dbpostgres.SYSCTL, dbpostgres.sysctl_text(), 0o644,
+                      None, f"write /{dbpostgres.SYSCTL}: each copy binds"
+                      " the VIP"),
+            Run(("sysctl", "-q", "-w", f"{dbpostgres.NONLOCAL_BIND}=1"),
+                "let the server bind the VIP before it carries it"),
         ]
     if state.drop_in != DROP_IN_TEXT:
         actions += [
