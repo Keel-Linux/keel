@@ -96,6 +96,9 @@ LOOPBACK = "::1"
 # member's name always starts with keel-, so no member is ever it
 ROOT_USER = "root"
 LEAF, INTERMEDIATE, DATABASE_LEAF = "leaf", "intermediate", "database"
+# an observer's client certificate (decision 0045, section 11; keel#372)
+OBSERVER_LEAF = "observer"
+OBSERVER = "keel-observer-"
 
 
 class StateError(Exception):
@@ -314,6 +317,34 @@ def database_grant(root: str, csr: str, address: str, vip: str | None,
     except PkiError as e:
         raise StateError(f"the request cannot be signed: {e}") from None
     return Grant(made, (), issuer, read(root, CRL), holder(root))
+
+
+def observer_grant(root: str, csr: str, address: str,
+                   public_key: str | None = None) -> Grant:
+    """On the root's holder: the client certificate of the observer at
+    `address` (decision 0045, section 11; keel#372), kind client, named
+    `keel-observer-<address>`: an etcd user of its own, apart from the
+    member's, whose one role writes only the observer's own keys
+    (keel.mesh.etcdauth); recorded for revocation with the member's.
+    Raises StateError off the holder"""
+    if not holds_root(root):
+        raise StateError("only the node that holds the mesh's root CA signs"
+                         " an observer certificate")
+    issuer = read(root, ROOT_CERT)
+    at = str(ipaddress.IPv6Address(address))
+    try:
+        made = etcdpki.issue(etcdpki.CLIENT, path(root, ROOT_KEY), issuer,
+                             csr, observer_name(at), (at,))
+        record_issued(root, at, made, public_key, OBSERVER_LEAF)
+    except PkiError as e:
+        raise StateError(f"the request cannot be signed: {e}") from None
+    return Grant(made, (), issuer, read(root, CRL), holder(root))
+
+
+def observer_name(address: str) -> str:
+    """The CN of an observer's certificate, its etcd user: never a
+    member's name, so the member's role never comes with it"""
+    return OBSERVER + str(ipaddress.IPv6Address(address)).replace(":", "-")
 
 
 def database_name(address: str, engine: str = "mariadb") -> str:

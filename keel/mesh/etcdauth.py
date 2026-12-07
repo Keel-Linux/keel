@@ -13,11 +13,13 @@ change them.
 | --- | --- |
 | `root` | `root`: the holder's admin certificate alone |
 | each member, `keel-<address>` | `keel-member`, and `keel-vip-<vip>` for each VIP whose pair it is in |
+| each observer, `keel-observer-<address>` | `keel-observer-<address>` alone, also on the witness: the observer's certificate is not the member's |
 
 | Role | Permissions |
 | --- | --- |
 | `keel-member` | read every key under `/keel/<mesh>/`; read-write under `/keel/<mesh>/etcd/`, the mesh's own keys (the lock of etcd's rolling restart) |
 | `keel-vip-<vip>` | read-write under `/keel/<mesh>/vip/<vip>/`: the VIP's counter and holder keys, its pair's two members alone |
+| `keel-observer-<address>` | read under `/keel/<mesh>/etcd/check/`, the pairs' check targets; read-write under `/keel/<mesh>/observer/<address>/`, the observer's own results (decision 0045, section 11; keel#372) |
 | `keel-member`, besides | read-write under `/keel/<mesh>/vips/`: the VIP reservations `keel vip pair` makes before a pair's role exists, each signed by the member that made it and checked by every reader (keel.mesh.vipreserve); and under `/keel/<mesh>/etcd/addresses/`, the invites' address reservations (keel.mesh.addrreserve) |
 
 So a member outside a VIP's pair can read its keys and cannot write or
@@ -64,6 +66,7 @@ OWN = "keel-"
 STATUS_FOR = 5.0
 _STATUS: dict[str, tuple[float, bool]] = {}
 PAIRS = f"{etcdstate.DIR}/pairs.json"
+OBSERVERS = f"{etcdstate.DIR}/observers.json"
 PAIR_SUFFIX = ".pair"
 
 
@@ -94,6 +97,22 @@ def vip_role(vip: str) -> str:
     return f"{OWN}vip-{vip}"
 
 
+def check_prefix(mesh_id: str) -> str:
+    """The pairs' check targets, which each member of a pair writes
+    (keel.system.checktarget) and each observer reads"""
+    return f"{own_prefix(mesh_id)}check/"
+
+
+def observer_prefix(mesh_id: str, address: str) -> str:
+    """One observer's results, and nothing else's: the slash keeps
+    fd00::1's role off fd00::10's keys"""
+    return f"/keel/{mesh_id}/observer/{address}/"
+
+
+def observer_role(address: str) -> str:
+    return f"{OWN}observer-{address}"
+
+
 @dataclass(frozen=True)
 class Wanted:
     """The roles (their permissions: kind and key prefix) and the users
@@ -104,9 +123,10 @@ class Wanted:
 
 
 def wanted(mesh_id: str, members: tuple[str, ...],
-           pairs: dict[str, tuple[str, ...]]) -> Wanted:
-    """For the members at `members` and the pairs, VIP to its members'
-    addresses"""
+           pairs: dict[str, tuple[str, ...]],
+           observers: tuple[str, ...] = ()) -> Wanted:
+    """For the members at `members`, the pairs, VIP to its members'
+    addresses, and the observers at `observers`"""
     roles = {MEMBER_ROLE: frozenset({("read", mesh_prefix(mesh_id)),
                                      ("readwrite", own_prefix(mesh_id)),
                                      ("readwrite", vips_prefix(mesh_id))})}
@@ -118,6 +138,12 @@ def wanted(mesh_id: str, members: tuple[str, ...],
         roles[role] = frozenset({("readwrite", vip_prefix(mesh_id, vip))})
         for one in both:
             users.setdefault(name(one), {MEMBER_ROLE}).add(role)
+    for one in sorted(set(observers)):
+        role = observer_role(one)
+        roles[role] = frozenset({("read", check_prefix(mesh_id)),
+                                 ("readwrite",
+                                  observer_prefix(mesh_id, one))})
+        users[etcdstate.observer_name(one)] = {role}
     return Wanted(roles, {k: frozenset(v) for k, v in users.items()})
 
 
@@ -187,6 +213,34 @@ def pairs(root: str) -> dict[str, list[str]]:
         return {}
     return {str(k): [str(one) for one in v] for k, v in found.items()
             if isinstance(v, list) and len(v) == 2}
+
+
+def observers(root: str) -> list[str]:
+    """On the holder: the observers it signed a certificate for"""
+    try:
+        found = json.loads(read(root, OBSERVERS) or "[]")
+    except ValueError:
+        return []
+    if not isinstance(found, list):
+        return []
+    return sorted({str(one) for one in found if isinstance(one, str)})
+
+
+def keep_observer(root: str, address: str) -> None:
+    with etcdstate.locked(root):
+        found = set(observers(root)) | {address}
+        write(root, OBSERVERS, json.dumps(sorted(found)) + "\n")
+
+
+def drop_observer(root: str, address: str) -> bool:
+    """The observer at `address` forgotten; whether it was kept"""
+    with etcdstate.locked(root):
+        found = observers(root)
+        if address not in found:
+            return False
+        write(root, OBSERVERS, json.dumps(
+            [one for one in found if one != address]) + "\n")
+    return True
 
 
 def keep_pair(root: str, vip: str, members: tuple[str, ...]) -> None:
@@ -270,7 +324,8 @@ def reconcile(etcd, client: Client | None = None) -> list[str]:
         else:
             etcd.err(f"etcd: the pair of {vip} names a node this holder"
                      " does not know; its role waits")
-    return converge(admin, wanted(mesh_id, members, placed))
+    return converge(admin, wanted(mesh_id, members, placed,
+                                  tuple(observers(etcd.root))))
 
 
 def pair_roles(etcd, raw: object, sender: str) -> list[str]:
