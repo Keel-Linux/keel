@@ -341,6 +341,43 @@ class TestPromote(ReadOnlyTestCase):
                         events.index("stop-io ended"))
         self.assertLess(events.index("writable"), events.index("promote"))
 
+    def promote_gated(self, answers: dict, refusal: str | None):
+        events: list[str] = []
+        runner = Runner(answers)
+        recording = self.recorded(runner, events)
+        clock = Clock()
+        problem = dbreadonly.promote(
+            self.root, PromoteReplica(60), recording.__call__, clock,
+            clock.sleep, self.spawned(events), lambda: refusal)
+        return problem, events
+
+    def test_a_refusal_after_the_drain_promotes_nothing(self):
+        """keel#384: the doubt or the loss of the claim during the drain;
+        read_only stays on and the I/O thread starts again"""
+        problem, events = self.promote_gated({
+            "status": (0, status(io="Connecting"), ""),
+            "stopping": (0, "Killing slave\n", "")}, "in doubt")
+        self.assertIn("not promoted: in doubt", problem)
+        self.assertNotIn("writable", events)
+        self.assertNotIn("promote", events)
+
+    def test_a_refusal_in_the_old_order_promotes_nothing(self):
+        problem, events = self.promote_gated({
+            "status": [(0, status(io="Yes", read=900, executed=900), ""),
+                       (0, status(io="Yes", read=900, executed=900), ""),
+                       (0, status(io="Yes", read=950, executed=900), ""),
+                       (0, status(io="No", read=950, executed=950), "")],
+            "stopping": (0, "Killing slave\n", "")}, "in doubt")
+        self.assertIn("not promoted: in doubt", problem)
+        self.assertNotIn("promote", events)
+
+    def test_no_refusal_promotes_as_before(self):
+        problem, events = self.promote_gated({
+            "status": (0, status(io="Connecting"), ""),
+            "stopping": (0, "Killing slave\n", "")}, None)
+        self.assertIsNone(problem, events)
+        self.assertIn("writable", events)
+
     def test_anything_received_after_the_drain_takes_the_old_order(self):
         """The safety review of keel#118: a thread that connects again
         (MASTER_CONNECT_RETRY 2) could receive; when the position moved

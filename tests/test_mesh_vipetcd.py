@@ -451,6 +451,42 @@ class TestTheController(WithEtcd):
         self.assertFalse(vipstate.unconfirmed(root, VIP))
         self.assertTrue(self.carried(0))
 
+    def test_after_a_stall_the_doubt_comes_before_any_call(self):
+        """keel#386: the disk of a holder stalled for 28 s; after it, the
+        first turn waited on its calls to etcd (facts, the renewal)
+        before it marked the doubt, 7 s after the stall and 8 s after
+        the other member claimed. The doubt is now decided first, from
+        the last confirmed renewal, before any call"""
+        root = self.all[0].root
+        self.promote(0)
+        self.sleep(vipetcd.RENEW)
+        self.turn(0)
+        self.assertFalse(vipstate.unconfirmed(root, VIP))
+        self.sleep(vipetcd.TTL + 5)
+        events: list[str] = []
+        inside: list[bool] = []
+        real_facts, real_doubt = vipetcd.Ops.facts, vipetcd.Ops.doubt
+
+        def facts(ops, *args, **kwargs):
+            if not inside:
+                events.append("facts")
+            return real_facts(ops, *args, **kwargs)
+
+        def doubt(ops, vip, on, *args, **kwargs):
+            inside.append(True)
+            try:
+                return real_doubt(ops, vip, on, *args, **kwargs)
+            finally:
+                inside.pop()
+                events.append(f"doubt {on}")
+        with mock.patch.object(vipetcd.Ops, "facts", autospec=True,
+                               side_effect=facts), \
+                mock.patch.object(vipetcd.Ops, "doubt", autospec=True,
+                                  side_effect=doubt):
+            self.turn(0)
+        self.assertTrue(vipstate.unconfirmed(root, VIP))
+        self.assertEqual(events[0], "doubt True", events)
+
     def test_a_mark_left_by_an_earlier_controller_goes_at_a_renewal(self):
         root = self.all[0].root
         self.promote(0)

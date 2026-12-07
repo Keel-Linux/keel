@@ -18,7 +18,8 @@ from test_inspect_database import MARIADB_REPLICA_STATUS
 from vip_helpers import KEYS, VIP, Pair, address
 
 from keel.mesh import vippromote
-from keel.system import dbfollow, dbpair, dbposition, dbsecret, dbtls, dbwatch
+from keel.system import dbfollow, dbpair, dbposition, dbreadonly, dbsecret
+from keel.system import dbtls, dbwatch
 from keel.system import dbmariadb as mariadb
 
 PRIMARY_SPEC = {"engine": "mariadb", "role": "primary",
@@ -1389,6 +1390,137 @@ class TestTheHolderInDoubt(FollowTestCase):
         self.assertEqual(seen, [True])
         self.assertTrue(any(one.startswith("read only first")
                             for one in found.lines), found.lines)
+
+    def test_the_doubt_holds_the_commits_then_takes_the_bypass(self):
+        """keel#377: a commit that waits for the cut replica's ACK was
+        released alone when the dump thread ended (wait_no_slave OFF),
+        and an account with READ_ONLY ADMIN wrote through read_only
+        until the root lock, which came late in the run. So the doubt
+        first keeps every commit waiting, then takes READ_ONLY ADMIN,
+        then sets read_only while the clients are killed"""
+        self.pair_nodes()
+        self.mark(0)
+        server = Server()
+        found = self.follow(0, server)
+        self.assertIsNone(found.problem, found.lines)
+        text = "".join(server.sent)
+        hold = text.index("rpl_semi_sync_master_wait_no_slave = ON")
+        self.assertIn("rpl_semi_sync_master_timeout = 4294967295", text)
+        revoke = text.index("REVOKE READ_ONLY ADMIN")
+        fence = text.index("SET GLOBAL read_only = ON")
+        self.assertLess(hold, revoke)
+        self.assertLess(revoke, fence)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.all[0].root, dbfollow.SEMI_SYNC_HELD)))
+
+    def test_out_of_doubt_the_semi_sync_values_come_back_first(self):
+        """The held values make a commit with no replica wait for ever,
+        and a replica's own SQL thread too: they go back before the
+        holder takes writes again"""
+        self.pair_nodes()
+        self.mark(0)
+        self.follow(0, Server())
+        self.mark(0, False)
+        server = Server(read_only="ON")
+        found = self.follow(0, server)
+        self.assertIsNone(found.problem, found.lines)
+        text = "".join(server.sent)
+        back = text.index("rpl_semi_sync_master_wait_no_slave = OFF")
+        self.assertIn("rpl_semi_sync_master_timeout = "
+                      f"{mariadb.SEMI_SYNC_TIMEOUT_MS}", text)
+        self.assertLess(back, text.index("SET GLOBAL read_only = OFF"))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.all[0].root, dbfollow.SEMI_SYNC_HELD)))
+
+    def test_a_node_that_follows_the_holder_puts_the_values_back(self):
+        """The old holder, now the other member's replica: the values go
+        back before it replicates"""
+        self.pair_nodes(claim=1)
+        dbfollow._write(self.all[0].root, dbfollow.SEMI_SYNC_HELD,
+                        "held\n", 0o644)
+        server = Server(replicating_from=address(1), read_only="ON")
+        self.follow(0, server)
+        text = "".join(server.sent)
+        self.assertIn("rpl_semi_sync_master_wait_no_slave = OFF", text)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.all[0].root, dbfollow.SEMI_SYNC_HELD)))
+
+    def test_a_hold_that_fails_is_said_and_the_fence_still_runs(self):
+        self.pair_nodes()
+        self.mark(0)
+        found = dbfollow.Followed()
+        with mock.patch("keel.system.dbreadonly.send",
+                        return_value="no server") as sent, \
+                mock.patch("keel.system.dbreadonly.lock",
+                           return_value=None), \
+                mock.patch("keel.system.dbreadonly.fence",
+                           return_value=None) as fenced:
+            dbfollow._fence_in_doubt(self.all[0].root, self.all[0].node.path,
+                                     found, Server())
+        sent.assert_called_once()
+        fenced.assert_called_once()
+        self.assertTrue(any("could not be held" in one
+                            for one in found.lines), found.lines)
+
+    def test_values_that_cannot_go_back_are_tried_again(self):
+        self.pair_nodes()
+        dbfollow._write(self.all[0].root, dbfollow.SEMI_SYNC_HELD,
+                        "held\n", 0o644)
+        found = dbfollow.Followed()
+        with mock.patch("keel.system.dbreadonly.send",
+                        return_value="no server"), \
+                mock.patch("keel.system.dbreadonly.kill_clients",
+                           return_value=""):
+            dbfollow._fence_in_doubt(self.all[0].root, self.all[0].node.path,
+                                     found, Server())
+        self.assertTrue(os.path.exists(os.path.join(
+            self.all[0].root, dbfollow.SEMI_SYNC_HELD)))
+        self.assertTrue(any("tries again" in one for one in found.lines))
+
+    def test_no_held_values_send_nothing_back(self):
+        self.pair_nodes()
+        server = Server()
+        self.follow(0, server)
+        self.assertNotIn("rpl_semi_sync_master_wait_no_slave",
+                         "".join(server.sent))
+
+    def test_a_doubt_that_comes_during_the_drain_stops_the_promotion(self):
+        """keel#384: the follow of a planned promote drained for about
+        48 s on a loaded node; the doubt came during the drain, and the
+        promotion turned read_only off anyway: the old holder took
+        writes after the other member claimed. The doubt and the proof
+        are read again just before read_only goes off"""
+        self.pair_nodes()
+        server = Server(replicating_from=address(1), read_only="ON",
+                        binlog_state="0-1-10", slave_pos="0-1-10")
+        real = dbreadonly._drain
+
+        def drain(*args, **kwargs):
+            self.mark(0)
+            return real(*args, **kwargs)
+        with mock.patch.object(dbreadonly, "_drain", side_effect=drain):
+            found = self.follow(0, server)
+        self.assertNotIn("SET GLOBAL read_only = OFF;\n", server.sent)
+        self.assertFalse(any("RESET SLAVE ALL" in one for one in server.sent))
+        self.assertFalse(any("drained and promoted" in one
+                             for one in found.lines), found.lines)
+        self.assertTrue(any("keel#384" in one for one in found.lines),
+                        found.lines)
+
+    def test_a_doubt_during_the_wait_for_the_replica_stops_it(self):
+        """The read-only branch: the doubt came while the holder waited
+        for its replica (keel#242); read_only stays on"""
+        self.pair_nodes()
+        turns = int(dbfollow.REPLICA_WAIT / dbfollow.REPLICA_POLL) + 1
+        server = Server(read_only="ON", clients=(0,) * turns)
+        real = dbfollow._replica_back
+
+        def back(*args, **kwargs):
+            self.mark(0)
+            return real(*args, **kwargs)
+        with mock.patch.object(dbfollow, "_replica_back", side_effect=back):
+            found = self.follow(0, server)
+        self.assertNotIn("SET GLOBAL read_only = OFF;\n", server.sent)
 
     def test_a_fence_first_that_fails_is_said(self):
         self.pair_nodes()
