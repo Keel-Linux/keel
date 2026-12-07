@@ -8,6 +8,7 @@ import copy
 import os
 import subprocess
 import tempfile
+import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -27,7 +28,14 @@ from keel.mesh.etcdstate import StateError
 from keel.system import firewall as fw
 from keel.system.listeners import belongs
 from keel.spec import validate_patroni as vp
-from keel.system import dbpatroni, patronicert, patroniconf, patronirole
+from keel.system import (
+    dbpatroni,
+    patronicert,
+    patroniconf,
+    patronirole,
+    patroniswitch,
+    primarycheck,
+)
 from keel.system.actions import EnsurePatroniCert, Refuse
 from tests.test_patroni import A1, A2, B1, VIP, doc_with, patroni_mapping
 
@@ -535,3 +543,114 @@ class TestTheHolderSignsForACopy(unittest.TestCase):
         self.assertFalse(any("s3cret" in line for line in said), said)
         self.assertEqual(etcdauth.patroni_scopes(holder),
                          {"main": (A1, A2, B1)})
+
+
+# ---- issue 391, item 5: the moves go through Patroni's API ----
+
+
+
+def cluster(leader: str = "a1") -> dict:
+    return {"members": [
+        {"name": name, "role": "leader" if name == leader else
+         "sync_standby", "host": address}
+        for name, address in (("a1", A1), ("a2", A2), ("b1", B1))]}
+
+
+class TestSwitchoverThroughPatroni(unittest.TestCase):
+    def setUp(self):
+        self.posted = []
+
+    def post(self, url, body):
+        self.posted.append((url, body))
+        return 200, "Successfully switched over"
+
+    def test_promote_on_a_replica_switches_over_to_it(self):
+        found = patroniswitch.promote(mapping("a2"), False,
+                                      lambda url: cluster("a1"), self.post)
+        self.assertIsNone(found)
+        self.assertEqual(self.posted, [(
+            f"http://[{A2}]:{patroniconf.REST_PORT}/switchover",
+            {"leader": "a1", "candidate": "a2"})])
+
+    def test_old_primary_gone_is_a_failover(self):
+        found = patroniswitch.promote(mapping("b1"), True,
+                                      lambda url: cluster("nobody"),
+                                      self.post)
+        self.assertIsNone(found)
+        self.assertEqual(self.posted, [(
+            f"http://[{B1}]:{patroniconf.REST_PORT}/failover",
+            {"candidate": "b1"})])
+
+    def test_no_switchover_to_the_leader_or_without_a_leader(self):
+        self.assertIn("leads already", patroniswitch.promote(
+            mapping("a1"), False, lambda url: cluster("a1"), self.post))
+        self.assertIn("no leader", patroniswitch.promote(
+            mapping("a2"), False, lambda url: cluster("nobody"), self.post))
+        self.assertIn("does not answer", patroniswitch.promote(
+            mapping("a2"), False, lambda url: None, self.post))
+        self.assertEqual(self.posted, [])
+
+    def test_a_refusal_of_patroni_is_said(self):
+        found = patroniswitch.promote(
+            mapping("a2"), False, lambda url: cluster("a1"),
+            lambda url, body: (412, "candidate is not healthy"))
+        self.assertIn("412", found)
+        self.assertIn("not healthy", found)
+
+    def test_the_command_takes_the_patroni_path(self):
+        from keel import commands
+        args = types.SimpleNamespace(spec="/s.yaml", root="/",
+                                     dry_run=False, old_primary_gone=False)
+        with mock.patch.object(commands, "read_spec",
+                               return_value=(node("a2"), 0)), \
+                mock.patch("keel.system.needs_root", return_value=None), \
+                mock.patch.object(patroniswitch, "promote",
+                                  return_value=None) as promote, \
+                mock.patch.object(commands, "promote_vip") as pair:
+            self.assertEqual(commands.database_promote(args), 0)
+        promote.assert_called_once()
+        pair.assert_not_called()
+
+
+class TestCheckAddressOfACopy(unittest.TestCase):
+    """The check address (0045, section 10 A) of a Patroni copy: 200
+    only on the leader that carries the VIP and takes writes"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", self.root])
+        path = os.path.join(self.root, "var/lib/keel")
+        os.makedirs(path)
+        with open(os.path.join(path, "role"), "w") as fob:
+            fob.write(f"role=primary\nvip={VIP}\nreplicates=database\n")
+
+    def examine(self, role="leader", carried=True, writable=""):
+        return patroniswitch.examine(
+            self.root, node("a1"), lambda url: {"role": role},
+            lambda argv: (f"3: wg0    inet6 {VIP}/128 scope global"
+                          if carried else ""),
+            lambda engine: writable)
+
+    def test_the_leader_answers_with_the_token_of_its_cluster(self):
+        found = self.examine()
+        self.assertTrue(found.ok, found.why)
+        self.assertEqual(found.token, patroniswitch.token(mapping("b1")))
+        self.assertRegex(found.token, "^[0-9a-f]{32}$")
+
+    def test_a_replica_without_the_vip_or_read_only_is_refused(self):
+        self.assertFalse(self.examine(role="replica").ok)
+        self.assertFalse(self.examine(carried=False).ok)
+        self.assertFalse(self.examine(writable="read only").ok)
+        self.assertFalse(patroniswitch.examine(
+            self.root, node("a1"), lambda url: None, lambda argv: "",
+            lambda engine: "").ok)
+
+    def test_primarycheck_asks_patroni_on_a_copy(self):
+        with mock.patch("keel.mesh.node.Node") as made, \
+                mock.patch.object(patroniswitch, "examine",
+                                  return_value=primarycheck.Verdict(
+                                      True, "", "t")) as asked:
+            made.return_value.document.return_value = node("a1")
+            found = primarycheck.examine(self.root, "/s.yaml")
+        self.assertTrue(found.ok)
+        asked.assert_called_once()
