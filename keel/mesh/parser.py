@@ -232,6 +232,7 @@ def actions(mesh_actions, options: Options) -> None:
     options.root(check_parser, "check the upgrade of")
     check_parser.set_defaults(handler="keel.mesh.commands.mesh_upgrade_check")
     etcd_actions(mesh_actions, options)
+    observer_actions(mesh_actions, options)
 
 
 def seconds(text: str) -> int:
@@ -317,3 +318,29 @@ def etcd_actions(mesh_actions, options: Options) -> None:
     window(options, reissue_parser)
     options.root(reissue_parser, "reissue etcd's certificates in")
     reissue_parser.set_defaults(handler="keel.mesh.commands.mesh_etcd_reissue")
+
+
+def observer_actions(mesh_actions, options: Options) -> None:
+    """keel mesh observer enable, disable, status and run (decision
+    0045, section 11; keel#372)"""
+    observer_parser = mesh_actions.add_parser(
+        "observer",
+        help="the observer of the cloud advanced pairs: check each pair's"
+        " check address from outside its sites and write what it sees to"
+        " etcd",
+    )
+    subs = observer_parser.add_subparsers(dest="observer_action",
+                                          metavar="ACTION")
+    for name, text in (
+            ("enable", "make this node an observer: on a node that is no"
+             " etcd member, before it joins the mesh (it then joins etcd as"
+             " a client); on the witness, after it joined (root)"),
+            ("disable", "stop the observer; its keys go with its lease"
+             " (root)"),
+            ("status", "the observer's certificate, voters and last results"),
+            ("run", "the rounds every 5 s; what keel-observer.service runs"
+             " (root)")):
+        one = subs.add_parser(name, help=text)
+        options.common(one)
+        options.root(one, f"{name} the observer of")
+        one.set_defaults(handler=f"keel.mesh.observercli.observer_{name}")

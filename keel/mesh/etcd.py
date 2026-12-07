@@ -335,8 +335,15 @@ def join_request(etcd: Etcd) -> Request | None:
     """The request for this node's certificate and the proof it is this
     node's, when it can run etcd: what tells the inviter it can (third
     round, point 3)"""
+    from keel.mesh import observer
     try:
         if not ready(etcd.node.document()):
+            return None
+        if observer.client_only(etcd.root):
+            # an observer is no etcd member: it reads and writes as a
+            # client of the voters (decision 0045, section 11; keel#372)
+            etcd.err("etcd: this node is an observer; it joins etcd as a"
+                     " client, never as a member")
             return None
         csr = etcdstate.member_request(etcd.root)
         return Request(csr, etcdproof.sign(etcd.root, csr))

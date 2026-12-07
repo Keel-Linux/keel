@@ -1,3 +1,23 @@
+keel (0.23.128) unstable; urgency=medium
+
+  * keel#372: the observers of a cloud advanced pair (decision 0045,
+    section 11, point 2). keel mesh observer enable, disable, status and
+    run; keel-observer.service checks the check address of each member
+    of each pair on each family every 5 s, as the DNS checker does, and
+    writes primary, answered or unreached, with the count in a row, to
+    /keel/<mesh>/observer/<address>/<vip> on its own lease. The witness
+    is one; a node marked before its join is an observer that is no etcd
+    member: it sends no etcd request, never takes the learner place, and
+    reads and writes as a client of the voters. The root's holder signs
+    it a client certificate, keel-observer-<address>, whose etcd role
+    reads the check targets and writes only the observer's own keys.
+    keel database watch on each member of a pair under etcd publishes
+    its check target (name, public addresses, token) under
+    /keel/<mesh>/check/<vip>/, which only the pair's two members may
+    write. Nothing moves a pair yet.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
+
 keel (0.23.127) unstable; urgency=medium
 
   * keel#368: when the statement of a PostgreSQL holder that commits alone

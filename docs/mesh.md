@@ -871,11 +871,13 @@ done, and a lease's keep-alive that raises is no renewal.
 | --- | --- |
 | `root` | `root`: the holder's admin certificate alone |
 | each member, `keel-<address>` | `keel-member`, and `keel-vip-<vip>` for each VIP whose pair it is in |
+| each observer, `keel-observer-<address>` | `keel-observer-<address>` alone ("The observers") |
 
 | Role | Permissions |
 | --- | --- |
 | `keel-member` | read every key under `/keel/<mesh>/`; read-write under `/keel/<mesh>/etcd/`, the mesh's own keys (the invites' address reservations among them), and under `/keel/<mesh>/vips/`, the VIP reservations `keel vip pair` signs ([docs/vip.md](vip.md), "The reservation in etcd") |
-| `keel-vip-<vip>` | read-write under `/keel/<mesh>/vip/<vip>/`: the VIP's two members alone |
+| `keel-vip-<vip>` | read-write under `/keel/<mesh>/vip/<vip>/`, and under `/keel/<mesh>/check/<vip>/` (the pair's check targets, "The observers"): the VIP's two members alone |
+| `keel-observer-<address>` | read under `/keel/<mesh>/check/`, the pairs' check targets; read-write under `/keel/<mesh>/observer/<address>/`, this observer's results alone |
 
 A member outside a VIP's pair can read its keys, and cannot write or
 delete them or revoke a lease on them (etcd lets a lease be revoked only
@@ -1119,7 +1121,88 @@ prefix, and only a request shown to be the member's own ("The CA and the
 certificates"), revokes (`revoke`) only for the removed node's admitter,
 a trust root, the node itself or the member that relayed its request,
 and gives a pair its role (`pair`) only when one of its members sends
-the record.
+the record. An `issue` with `kind: observer` signs an observer's client
+certificate only for the node that asks, at the address the holder
+knows its key by, and adds no learner ("The observers").
+
+### The observers
+
+Decision 0045, section 11, point 2 (keel#372). An observer checks the
+check address of each member of each cloud advanced pair (0045, section
+10 A, `keel vip serve-check`), on each address family, from outside the
+sites of the pair, and writes what it sees to etcd. It moves nothing.
+What moves a pair reads the observers' keys: they are plain JSON under
+etcd keys that any election engine can read, keel's pair code or another
+engine.
+
+**Who observes.** A Keel Core node in `cloud_advanced` that is no member
+of a pair (no `appliance.vip`):
+
+- the witness of 0057, an etcd voter: `keel mesh observer enable` after
+  it is in etcd;
+- a node that is no etcd member: `keel mesh observer enable` before
+  `keel mesh join`. Its join then sends no etcd request, so it is never
+  a learner and never a voter, it takes no learner place, and `keel
+  mesh etcd form` never enrolls it. It reads and writes as a client of
+  the voters, over the mesh.
+
+Until a third site exists, one small machine outside the pair's sites
+is both the witness and the observer: the same node, the same role.
+
+**Its certificate.** `keel-observer.service` asks the root's holder for
+a client certificate, CN `keel-observer-<address>`, with its own key
+under `/var/lib/keel/observer/`. The holder keeps the observer
+(`/var/lib/keel/etcd/observers.json`) and converges its role. That etcd
+user is not the member's, also on the witness, so the observer's process
+cannot write a key of a pair or of the mesh. The holder answers with the
+voters' addresses, which the observer asks etcd again each hour. The
+certificate is renewed with a third of its life left. `keel mesh
+remove` of the observer revokes it and removes its role and its user.
+
+**The targets.** `keel database watch` on each member of a pair under
+etcd writes, when it changed,
+`/keel/<mesh>/check/<vip>/<member's overlay address>`, which only the
+two members of the pair may write (their role `keel-vip-<vip>`): a
+false target would make the observers miss the holder, which a move
+takes for a failure:
+
+```json
+{"addresses": {"4": ["198.51.100.10"], "6": ["2001:db8:1::10"]},
+ "name": "blog.example.org", "token": "<the token of the check address>"}
+```
+
+The name is the first of `tls.acme.domains`, else `instance.fqdn`, else
+`instance.hostname`. The addresses are the stable global IPv6 addresses
+and the global IPv4 addresses of the node. The token is no secret: the
+body of the check address is public.
+
+**The check** is the DNS checker's: a connection to the first address of
+the family on port 443, the name as SNI and as `Host`, no check of the
+certificate, no redirect followed, a timeout of 2 s.
+
+**The results**, every 5 s, in one transaction, on the observer's lease
+of 15 s, so the keys of an observer that stops go away:
+`/keel/<mesh>/observer/<observer's address>/<vip>`:
+
+```json
+{"at": "2026-12-07T12:00:05.000+00:00", "every": 5.0,
+ "observer": "fd00:6b65:1::3",
+ "members": {"fd00:6b65:1::1": {"6": {"address": "2001:db8:1::10",
+   "result": "primary", "status": 200, "detail": "", "in_a_row": 12}},
+             "fd00:6b65:1::2": {"6": {"address": "2001:db8:2::10",
+   "result": "answered", "status": 503, "detail": "HTTP 503",
+   "in_a_row": 12}}}}
+```
+
+| `result` | What the observer saw |
+| --- | --- |
+| `primary` | 200 with `keel-primary <token>`: the writable primary |
+| `answered` | an answer that is not that: 503 from a replica, a redirect, another body |
+| `unreached` | no answer: no connection, no TLS, or the timeout |
+
+`in_a_row` counts the rounds in a row with the same result for that
+member and family. `keel mesh observer status` shows the last results;
+`keel mesh observer disable` stops the rounds and revokes the lease.
 
 ### Timeouts, two members, a partition
 
