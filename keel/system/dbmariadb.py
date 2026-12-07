@@ -125,6 +125,20 @@ PAIR_LINES = (
 # on a cut primary must not return OK before the fence ends it
 # (keel#186); a lost replica still falls back to asynchronous commits
 SEMI_SYNC_TIMEOUT_MS = 30000
+# the doubt of a holder (keel#377): every commit waits for an ACK, also
+# with no replica connected and for as long as the server allows, so
+# that no commit is acknowledged alone while the fence kills the
+# clients; a killed commit's client gets no OK. The values of PAIR_LINES
+# come back before the node takes writes or replicates again: with
+# wait_no_slave ON a replica's own SQL thread waits on its commits
+SEMI_SYNC_HOLD = (
+    "SET GLOBAL rpl_semi_sync_master_wait_no_slave = ON;\n"
+    "SET GLOBAL rpl_semi_sync_master_timeout = 4294967295;\n"
+)
+SEMI_SYNC_BACK = (
+    "SET GLOBAL rpl_semi_sync_master_wait_no_slave = OFF;\n"
+    f"SET GLOBAL rpl_semi_sync_master_timeout = {SEMI_SYNC_TIMEOUT_MS};\n"
+)
 ROLE_HEADER = (
     "# Written by keel database follow (decision 0049). Both nodes of a\n"
     "# pair boot read only: an old primary that crashed must not take a\n"

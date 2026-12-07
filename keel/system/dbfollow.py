@@ -91,6 +91,8 @@ from keel.system.dbstate import (
 )
 
 DIVERGED = "var/lib/keel/database/diverged"
+# the doubt's semi-synchronous values are in the server (keel#377)
+SEMI_SYNC_HELD = "var/lib/keel/database/semi-sync-held"
 # the rejoin's last dump and the GTID state it holds: a read-only node's
 # state does not move, so the watch's follow each 30 s does not dump again
 REJOIN_DUMP = "var/lib/keel/database/rejoin-dump"
@@ -288,16 +290,51 @@ def _fence_in_doubt(root: str, spec: str, found: Followed, runner) -> None:
     if str(server.get("engine") or "") != "mariadb":
         return
     pair = dbpair.observe_pair(root, doc)
-    if pair is None or not vipstate.unconfirmed(root, pair.vip) or \
-            dbpair.role_of(pair, str(server.get("role") or "")) != PRIMARY:
+    if pair is None:
         return
-    problem = dbreadonly.fence(runner)
+    if not vipstate.unconfirmed(root, pair.vip) or \
+            dbpair.role_of(pair, str(server.get("role") or "")) != PRIMARY:
+        _semi_sync_back(root, found, runner)
+        return
+    # keel#377: the commits held first, then READ_ONLY ADMIN taken, then
+    # read_only while the clients are killed: no commit is released alone
+    # when the dump thread to a cut replica ends, and no account writes
+    # through read_only before the root lock of the rest of the run
+    _write(root, SEMI_SYNC_HELD, "held\n", 0o644)
+    problem = dbreadonly.send(runner, mariadb.SEMI_SYNC_HOLD)
+    if problem:
+        found.say(f"the commits could not be held in the doubt of"
+                  f" {pair.vip}: {problem}")
+    problem = dbreadonly.lock(root, runner) or dbreadonly.fence(runner)
     if problem:
         found.fail(f"the server could not be made read only in the doubt"
                    f" of {pair.vip}: {problem}")
         return
     found.say(f"read only first: the lease of {pair.vip} has had no renewal"
-              " the majority confirmed (keel#195, keel#366)" + FENCED)
+              " the majority confirmed (keel#195, keel#366); every commit"
+              " waits for the replica and READ_ONLY ADMIN is taken first"
+              " (keel#377)" + FENCED)
+
+
+def _semi_sync_back(root: str, found: Followed, runner) -> None:
+    """The configured semi-synchronous values back, once the doubt is
+    gone or the node is no longer the holder (keel#377), before the rest
+    of the run makes it writable or has it replicate. The client
+    connections are killed first: a commit still held gets no OK"""
+    if not os.path.exists(os.path.join(root, SEMI_SYNC_HELD)):
+        return
+    dbreadonly.kill_clients(runner)
+    problem = dbreadonly.send(runner, mariadb.SEMI_SYNC_BACK)
+    if problem:
+        found.say(f"the semi-synchronous values could not be put back:"
+                  f" {problem}; the next follow tries again")
+        return
+    try:
+        os.remove(os.path.join(root, SEMI_SYNC_HELD))
+    except FileNotFoundError:
+        pass
+    found.say("the semi-synchronous values of the pair are back after the"
+              " doubt (keel#377)")
 
 
 class Flip:
@@ -575,6 +612,10 @@ def _unproven(root: str, state: DatabaseState, found: Followed,
               " newer claim makes it a replica")
 
 
+DOUBT_CAME = (
+    "the lease of the VIP has had no renewal the majority confirmed since"
+    " this run began (keel#195): the server stays read only (keel#384)"
+)
 FENCED = (
     "; every client connection was ended, so no write that waited for"
     " the replica is acknowledged after this (keel#186)"
@@ -610,9 +651,29 @@ def _primary(root: str, state: DatabaseState, found: Followed,
     replicating = bool(state.status.lines())
     if replicating and lags():
         return True
+    def may_write() -> str | None:
+        """keel#384: the doubt of keel#195 or the loss of the claim can
+        come during a long drain or the wait for the replica; read just
+        before read_only goes off"""
+        if state.pair is not None and \
+                vipstate.unconfirmed(root, state.pair.vip):
+            return DOUBT_CAME
+        if not proven():
+            return "this node's claim of the VIP is no longer proven (keel#384)"
+        return None
     if replicating:
+        unproven: list[str] = []
+
+        def gate() -> str | None:
+            why = may_write()
+            if why:
+                unproven.append(why)
+            return why
         problem = dbreadonly.promote(root, PromoteReplica(DRAIN_TIMEOUT),
-                                     runner)
+                                     runner, may_write=gate)
+        if unproven:
+            found.say(problem or unproven[0])
+            return False
         if problem:
             found.fail(problem)
             return True
@@ -621,7 +682,9 @@ def _primary(root: str, state: DatabaseState, found: Followed,
     elif state.reading.read_only.value is True:
         if not _replica_back(runner, sleep):
             found.say(NO_REPLICA.format(wait=REPLICA_WAIT))
-        if not proven():
+        why = may_write()
+        if why:
+            found.say(why)
             return False
         statements = mariadb.set_read_only(False)
         problem = _send(runner, statements.text)

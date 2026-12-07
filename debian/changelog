@@ -1,3 +1,34 @@
+keel (0.23.130) unstable; urgency=medium
+
+  * keel#377: a MariaDB holder in doubt (no renewal of its lease that the
+    majority confirmed for 6 s) acknowledged a write alone while its
+    fence waited: a commit that waited for the cut replica's ACK was
+    released when the dump thread to it ended (wait_no_slave OFF), and
+    an account with READ_ONLY ADMIN wrote through read_only until the
+    root lock, late in the run. The write was absent from the new
+    primary. The fence of the doubt now first keeps every commit waiting
+    (rpl_semi_sync_master_wait_no_slave ON, the longest timeout), then
+    takes READ_ONLY ADMIN, then sets read_only while the clients are
+    killed: a killed commit's client gets no OK. The configured values
+    come back, after a kill of the client connections, at the first
+    follow that finds the doubt gone or the node no longer the holder,
+    before it takes writes or replicates.
+  * keel#384: keel database follow on a MariaDB node turned read_only off
+    after a long drain (a planned promote on a loaded node) although the
+    doubt had come during the drain and the other member then claimed:
+    two writers for 14 s. The doubt mark and the proof of the claim (the
+    VIP on wg0) are now read again just before read_only goes off, after
+    the drain (keel.system.dbreadonly.promote's may_write) and after the
+    wait for the replica; in doubt or unproven, nothing is promoted, the
+    I/O thread starts again and the server stays read only.
+  * keel#386: after a stall of the holder (its disk: an etcd fdatasync of
+    28 s), the VIP controller marked its doubt 7 s after the stall, after
+    the calls that open a turn, and after the other member had claimed.
+    The doubt is now decided first in each turn of the holder, from the
+    last confirmed renewal, before any call.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 07:00:00 +0000
+
 keel (0.23.128) unstable; urgency=medium
 
   * keel#372: the observers of a cloud advanced pair (decision 0045,

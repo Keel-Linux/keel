@@ -564,6 +564,7 @@ class Controller:
 
     def holding(self) -> None:
         """One turn of the holder's duty, for each VIP it holds"""
+        self.doubt_first()
         facts = self.ops.facts()
         owned = self.own(facts)
         # a mark goes with the claim: a node that no longer holds it does
@@ -601,6 +602,16 @@ class Controller:
                     self.ops.carried(vip) is False:
                 if self.ops.carry(vip, age):
                     self.lifted[vip] = base
+
+    def doubt_first(self) -> None:
+        """keel#386: the doubt decided before any call of the turn, from
+        the last confirmed renewal: after a stall of the node (its disk,
+        28 s), the calls to etcd and to the root half that open a turn
+        took 7 s more, and the other member had claimed before the mark.
+        Only a mark is set here; the turn's own checks follow"""
+        for vip, base in list(self.renewed.items()):
+            if vip not in self.doubted and self.clock() - base >= DOUBT:
+                self.mark(vip, True)
 
     def doubt(self, vip: str, age: float) -> None:
         """The holder's doubt marked once its last confirmed renewal is
