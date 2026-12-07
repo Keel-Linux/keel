@@ -3,7 +3,7 @@
 0045, section 11, point 2; keel#372)
 
 `keel database watch` runs this on each member of a pair under etcd. It
-writes, under `/keel/<mesh>/etcd/check/<vip>/<own overlay address>`, what
+writes, under `/keel/<mesh>/check/<vip>/<own overlay address>`, what
 an observer needs to check this node's check address (section 10 A):
 
 - `name`: the name the check sends as SNI and `Host`: the first name of
@@ -14,12 +14,14 @@ an observer needs to check this node's check address (section 10 A):
 - `token`: the token of the check address (keel.system.pairtoken). The
   body of the check address is public, so the token is no secret.
 
-It writes only when the value changed. The key is under the keys every
-member may write (keel.mesh.etcdauth), as the database position is: not
-under `/vip/<vip>/`, where keel.mesh.vipetcd takes each key for a claim.
-A false target makes an observer check another address: the observers
-then fail to reach the holder, and the move waits for the holder's own
-service check (0045, section 11).
+It writes only when the value changed. Only the two members of the pair
+may write under `/keel/<mesh>/check/<vip>/` (their role `keel-vip-<vip>`,
+keel.mesh.etcdauth): a false target makes the observers miss the holder,
+which the move of the pair (0045, section 11) takes for a failure, so no
+other member may write it. It is not under `/vip/<vip>/`, where
+keel.mesh.vipetcd takes each key for a claim. On a mesh whose holder has
+not yet converged the role (an older keel), etcd refuses the write and
+the next run tries again.
 """
 
 import ipaddress

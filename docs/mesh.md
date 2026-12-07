@@ -876,8 +876,8 @@ done, and a lease's keep-alive that raises is no renewal.
 | Role | Permissions |
 | --- | --- |
 | `keel-member` | read every key under `/keel/<mesh>/`; read-write under `/keel/<mesh>/etcd/`, the mesh's own keys (the invites' address reservations among them), and under `/keel/<mesh>/vips/`, the VIP reservations `keel vip pair` signs ([docs/vip.md](vip.md), "The reservation in etcd") |
-| `keel-vip-<vip>` | read-write under `/keel/<mesh>/vip/<vip>/`: the VIP's two members alone |
-| `keel-observer-<address>` | read under `/keel/<mesh>/etcd/check/`, the pairs' check targets; read-write under `/keel/<mesh>/observer/<address>/`, this observer's results alone |
+| `keel-vip-<vip>` | read-write under `/keel/<mesh>/vip/<vip>/`, and under `/keel/<mesh>/check/<vip>/` (the pair's check targets, "The observers"): the VIP's two members alone |
+| `keel-observer-<address>` | read under `/keel/<mesh>/check/`, the pairs' check targets; read-write under `/keel/<mesh>/observer/<address>/`, this observer's results alone |
 
 A member outside a VIP's pair can read its keys, and cannot write or
 delete them or revoke a lease on them (etcd lets a lease be revoked only
@@ -1161,7 +1161,10 @@ remove` of the observer revokes it and removes its role and its user.
 
 **The targets.** `keel database watch` on each member of a pair under
 etcd writes, when it changed,
-`/keel/<mesh>/etcd/check/<vip>/<member's overlay address>`:
+`/keel/<mesh>/check/<vip>/<member's overlay address>`, which only the
+two members of the pair may write (their role `keel-vip-<vip>`): a
+false target would make the observers miss the holder, which a move
+takes for a failure:
 
 ```json
 {"addresses": {"4": ["198.51.100.10"], "6": ["2001:db8:1::10"]},

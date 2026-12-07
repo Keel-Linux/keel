@@ -81,7 +81,7 @@ class TestTheRole(unittest.TestCase):
                                 (address(2), address(3)))
         role = found.roles[etcdauth.observer_role(address(3))]
         self.assertEqual(role, {
-            ("read", f"{PREFIX}etcd/check/"),
+            ("read", f"{PREFIX}check/"),
             ("readwrite", f"{PREFIX}observer/{address(3)}/")})
         # its own user, apart from the member's, even on the witness
         self.assertEqual(found.users[etcdstate.observer_name(address(2))],
@@ -95,6 +95,19 @@ class TestTheRole(unittest.TestCase):
             "keel-observer-"))
         self.assertNotEqual(etcdstate.observer_name(address(1)),
                             etcdstate.name(address(1)))
+
+    def test_only_the_pair_writes_its_targets(self):
+        found = etcdauth.wanted(MESH.hex(), (address(0), address(1),
+                                             address(2)),
+                                {VIP: (address(0), address(1))})
+        self.assertIn(("readwrite", f"{PREFIX}check/{VIP}/"),
+                      found.roles[f"keel-vip-{VIP}"])
+        member = found.roles[etcdauth.MEMBER_ROLE]
+        self.assertFalse(any(kind == "readwrite" and
+                             f"{PREFIX}check/".startswith(key)
+                             for kind, key in member))
+        self.assertTrue(observer.target_key(MESH.hex(), VIP, address(0))
+                        .startswith(f"{PREFIX}check/{VIP}/"))
 
     def test_an_observer_s_prefix_does_not_cover_another_s(self):
         one = etcdauth.observer_prefix(MESH.hex(), "fd00:6b65:1::1")
@@ -212,7 +225,7 @@ class TestTheTargets(unittest.TestCase):
         values = [target(address(0)), target(address(1), v4=("192.0.2.1",)),
                   Value(observer.target_key(MESH.hex(), VIP, address(2)),
                         b"{not json", 1, None),
-                  Value(f"{PREFIX}etcd/check/not-a-vip/x", b"{}", 1, None)]
+                  Value(f"{PREFIX}check/not-a-vip/x", b"{}", 1, None)]
         said = []
         found = observer.targets(values, MESH.hex(), said.append)
         self.assertEqual([(one.vip, one.member) for one in found],
@@ -293,7 +306,7 @@ class TestTheRound(unittest.TestCase):
         self.asked = []
         self.watch.once()
         self.fake.kvs = [one for one in self.fake.kvs
-                         if "/etcd/check/" not in one.key]
+                         if "/check/" not in one.key]
         self.watch.once()
         self.assertEqual([one.key for one in self.fake.kvs
                           if "/observer/" in one.key], [])

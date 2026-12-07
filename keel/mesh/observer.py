@@ -19,14 +19,15 @@ one small independent machine is the witness and the observer.
 **What an observer may do in etcd.** The root's holder signs it a client
 certificate, `keel-observer-<address>` (keel.mesh.etcdstate), which is
 an etcd user of its own. Its one role (keel.mesh.etcdauth) reads the
-check targets under `/keel/<mesh>/etcd/check/` and writes under
+check targets under `/keel/<mesh>/check/` and writes under
 `/keel/<mesh>/observer/<address>/` only. On the witness too, the
 observer uses this certificate, never the member's, so the observer's
 process cannot write a key of the pair or of the mesh.
 
 **The targets.** Each member of a pair under etcd writes its own target
-to `/keel/<mesh>/etcd/check/<vip>/<member address>` (keel.system.
-checktarget): the name, its public addresses per family, and the token
+to `/keel/<mesh>/check/<vip>/<member address>` (keel.system.
+checktarget), which only the pair's two members may write (role
+`keel-vip-<vip>`): the name, its public addresses per family, and the token
 of the check address. The token is no secret: the body of the check
 address is public.
 

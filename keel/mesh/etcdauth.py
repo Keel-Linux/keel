@@ -18,8 +18,8 @@ change them.
 | Role | Permissions |
 | --- | --- |
 | `keel-member` | read every key under `/keel/<mesh>/`; read-write under `/keel/<mesh>/etcd/`, the mesh's own keys (the lock of etcd's rolling restart) |
-| `keel-vip-<vip>` | read-write under `/keel/<mesh>/vip/<vip>/`: the VIP's counter and holder keys, its pair's two members alone |
-| `keel-observer-<address>` | read under `/keel/<mesh>/etcd/check/`, the pairs' check targets; read-write under `/keel/<mesh>/observer/<address>/`, the observer's own results (decision 0045, section 11; keel#372) |
+| `keel-vip-<vip>` | read-write under `/keel/<mesh>/vip/<vip>/`: the VIP's counter and holder keys, its pair's two members alone; and under `/keel/<mesh>/check/<vip>/`, the pair's check targets for the observers (keel#372) |
+| `keel-observer-<address>` | read under `/keel/<mesh>/check/`, the pairs' check targets; read-write under `/keel/<mesh>/observer/<address>/`, the observer's own results (decision 0045, section 11; keel#372) |
 | `keel-member`, besides | read-write under `/keel/<mesh>/vips/`: the VIP reservations `keel vip pair` makes before a pair's role exists, each signed by the member that made it and checked by every reader (keel.mesh.vipreserve); and under `/keel/<mesh>/etcd/addresses/`, the invites' address reservations (keel.mesh.addrreserve) |
 
 So a member outside a VIP's pair can read its keys and cannot write or
@@ -98,9 +98,17 @@ def vip_role(vip: str) -> str:
 
 
 def check_prefix(mesh_id: str) -> str:
-    """The pairs' check targets, which each member of a pair writes
-    (keel.system.checktarget) and each observer reads"""
-    return f"{own_prefix(mesh_id)}check/"
+    """The pairs' check targets (keel.system.checktarget), which each
+    observer reads. Not under the keys every member writes: a false
+    target makes the observers miss the holder, which the move of the
+    pair takes for a failure (0045, section 11)"""
+    return f"/keel/{mesh_id}/check/"
+
+
+def check_vip_prefix(mesh_id: str, vip: str) -> str:
+    """The check targets of `vip`'s pair, which its two members alone
+    write"""
+    return f"{check_prefix(mesh_id)}{vip}/"
 
 
 def observer_prefix(mesh_id: str, address: str) -> str:
@@ -135,7 +143,9 @@ def wanted(mesh_id: str, members: tuple[str, ...],
         users[name(one)] = {MEMBER_ROLE}
     for vip, both in sorted(pairs.items()):
         role = vip_role(vip)
-        roles[role] = frozenset({("readwrite", vip_prefix(mesh_id, vip))})
+        roles[role] = frozenset({("readwrite", vip_prefix(mesh_id, vip)),
+                                 ("readwrite",
+                                  check_vip_prefix(mesh_id, vip))})
         for one in both:
             users.setdefault(name(one), {MEMBER_ROLE}).add(role)
     for one in sorted(set(observers)):
