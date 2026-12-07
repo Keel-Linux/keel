@@ -429,8 +429,10 @@ def evidenced(root: str, peers: tuple[protocol.Peer, ...]) -> tuple[
                  for one in peers)
 
 
-def stopped(admitter: Admitter) -> str:
-    """How the invite ended, in one line for the log"""
+def stopped(admitter: Admitter, failed: bool = False) -> str:
+    """How the invite ended, in one line for the log; `failed`: its
+    listener ended before the invite was used or expired, which is not an
+    expiry (keel#240's run 2)"""
     if admitter.cancelled:
         return f"{admitter.name}: cancelled"
     if admitter.confirmed:
@@ -438,4 +440,7 @@ def stopped(admitter: Admitter) -> str:
     if admitter.joined is not None or admitter.confirmed is False:
         return (f"{admitter.name}: joined, not confirmed; its change"
                 " reverts when its window ends")
+    if failed:
+        return (f"{admitter.name}: ended unused before its expiry: its"
+                " listener did not serve; make a new invite")
     return f"{admitter.name}: expired unused"

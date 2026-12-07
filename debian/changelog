@@ -1,3 +1,22 @@
+keel (0.23.146) unstable; urgency=medium
+
+  * The listener of a mesh invite no longer outlives its invite. Seen as
+    a listener that closed 1 s after the first observer join's invite
+    (handbook evidence of keel 0.23.128, run 2), reproduced under
+    stress-ng with invites one after the other: the root helper's own
+    systemctl stop of keel-mesh-listen@<id> ran in the control group of
+    keel-mesh-invite@<id> that systemd was stopping, and was killed in 1
+    stop of 9. The listener then held the port until its invite's
+    expiry, and the next invite on that port could not bind (EADDRINUSE)
+    and ended at once. The listener's unit is now bound to the unit that
+    starts it, keel-mesh-invite@<id> (BindsTo=, After=), so systemd stops
+    it; keel mesh accept, which starts it inline, binds nothing. A
+    listener that ends before its invite is used or expired is logged as
+    such, with the journalctl command, and the invite as ended unused
+    before its expiry, never as expired unused.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 17:00:00 +0000
+
 keel (0.23.145) unstable; urgency=medium
 
   * The observer role in the spec (decision 0045, section 11, point 2;

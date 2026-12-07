@@ -1508,6 +1508,18 @@ on the machine. An invite has two processes:
   on every address (IPv6 and IPv4; so a `--port` under 1024 cannot be
   bound), and the checks below.
 
+The listener's unit is bound to the root helper's (`BindsTo=` and
+`After=`): systemd stops the listener when the invite's unit stops, by
+`systemctl stop`, by its `RuntimeMaxSec`, or at the end of the join. The
+helper's own `systemctl stop` of the listener runs in the control group
+that systemd is stopping, and could be killed first: a listener then
+outlived its invite and held the port, and the next invite on that port
+could not bind it. A listener that ends before its invite is used or
+expired is logged as such by the helper (`the listener ended before the
+invite was used or expired; journalctl -u keel-mesh-listen@<id> says
+why`) and the invite as `ended unused before its expiry`, never as
+`expired unused`.
+
 The listener binds the bridge's unix socket, mode 0600, in its own
 RuntimeDirectory, `/run/keel/mesh-listen-<id>`, mode 0700 and its dynamic
 user's, so no other user can reach it; it takes one connection, from

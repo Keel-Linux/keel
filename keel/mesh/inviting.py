@@ -216,7 +216,7 @@ def serve_invite(inviter: Inviter, invite_id: str) -> int:
         code = exits.APPLY_FAILED
     finally:
         inviter.close(found)
-    inviter.err(stopped(admitter))
+    inviter.err(stopped(admitter, code != exits.OK))
     if admitter.confirmed:
         inviter.announced(admitter.joined.public_key)
     if admitter.joined is not None:
