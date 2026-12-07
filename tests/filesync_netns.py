@@ -463,6 +463,11 @@ def cut_primary(report: dict, sync_s: float) -> None:
     report["cut_primary"] = found
 
 
+# how often the test follows again during a send-back (the database
+# watch of a node does so each 30 s)
+FOLLOW_AGAIN_S = 2.0
+
+
 def send_back(report: dict, sync_s: float) -> None:
     """keel#383: the old primary's files reach the new primary. A is the
     primary, B its replica, in sync; the link is cut; A takes a file the
@@ -499,13 +504,21 @@ def send_back(report: dict, sync_s: float) -> None:
     os.remove(os.path.join(ROOTS[1], content, "post-02.txt"))
     for n in (1, 2):
         etcd_netns.leg(f"to{n}")
+    # the send-back takes one step per follow, and on a node the
+    # database watch follows again each 30 s until DIRECTION says replica
+    # (keel.system.filesync_return): here the test follows again each
+    # FOLLOW_AGAIN_S s, up to sync_s. The state file says replica after
+    # the first follow, while the send-back is still under way
     flips = []
-    for _ in range(12):
+    started = time.monotonic()
+    while time.monotonic() - started < sync_s:
         flips.append(flip("A", "replica"))
-        if (_text(ROOTS[0], filesync_io.STATE_FILE) or "").strip() == \
+        if (_text(ROOTS[0], filesync_io.DIRECTION) or "").strip() == \
                 "replica":
             break
-    found["a_flips"] = flips
+        time.sleep(FOLLOW_AGAIN_S)
+    found["a_flips"] = flips[-3:]
+    found["a_follows"] = len(flips)
     found["a_state"] = (_text(ROOTS[0], filesync_io.STATE_FILE) or ""
                         ).strip()
     found["a_direction"] = (_text(ROOTS[0], filesync_io.DIRECTION) or ""
