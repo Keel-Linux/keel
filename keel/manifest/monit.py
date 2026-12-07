@@ -37,6 +37,10 @@ from keel.monitor.settings import reminder
 # that exists only while the spec's monitor is enabled (0041, "Resolved")
 PATH = "etc/keel/monit/keel-manifest.conf"
 LINK = "etc/monit/conf.d/keel-manifest.conf"
+# a node of a pair includes the checks with no monitor section (keel#389):
+# keel-init writes none, and monit then never restarted a stopped
+# service of the pair
+PAIR_MODES = ("cloud_simple", "cloud_advanced")
 HEADER = (
     "# written by keel spec apply --system from the appliance manifests\n"
     "# (handbook decisions 0040 and 0041); a change made here is"
@@ -267,3 +271,21 @@ class _Writer:
 
 def _block(head: str, lines: list[str]) -> str:
     return "".join(f"{line}\n" for line in [head, *lines])
+
+
+def wanted_or_none(doc: dict) -> bool | None:
+    """Whether the spec wants the manifest's checks included: the
+    monitor section's `enabled` where there is one; with none, True on
+    a node of a pair (keel#389), else None (the include is left as it
+    is)"""
+    monitor = doc.get("monitor")
+    if monitor is not None:
+        return isinstance(monitor, dict) and monitor.get("enabled") is True
+    mode = (doc.get("installation") or {}).get("mode")
+    return True if mode in PAIR_MODES else None
+
+
+def wanted(doc: dict, included: bool) -> bool:
+    """wanted_or_none, with `included` where the spec does not say"""
+    found = wanted_or_none(doc)
+    return included if found is None else found

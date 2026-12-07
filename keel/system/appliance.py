@@ -22,7 +22,10 @@ of every enabled overlay (keel.manifest.monit). It is included from
 /etc/monit/conf.d/ by a link, present only while `monitor.enabled` is
 true, so turning the monitor on activates checks that already exist. A
 spec without a monitor section leaves the link as it is, as the monitor
-step leaves keel.conf (keel#46).
+step leaves keel.conf (keel#46), except on a node of a pair
+(cloud_simple, cloud_advanced): there the link is made, so Monit
+restarts a stopped service of the pair even when keel-init wrote no
+monitor section (keel#389). `monitor.enabled: false` removes it.
 
 Monit's step comes first: turning an overlay off removes its checks
 before its units stop, so Monit never restarts what the spec just
@@ -31,10 +34,12 @@ which time the units have started.
 """
 
 import dataclasses
+import os
 
 from keel.inspect.units import met_by
 from keel.manifest.firewall import OFF
 from keel.manifest.monit import render
+from keel.manifest.monit import wanted as monit_wanted
 from keel.manifest.resolve import Resolved
 from keel.system.actions import (
     Action,
@@ -82,6 +87,9 @@ ENABLED = "enabled"
 DISABLED = "disabled"
 
 __all__ = ["MANIFEST_MONIT", "MONIT_LINK", "plan_appliance"]
+
+# where Monit reads the include from: there only when monit is installed
+MONIT_DIR = "etc/monit/conf.d"
 
 
 def plan_appliance(doc: dict, state: ApplianceState | None, live: bool,
@@ -299,8 +307,14 @@ def plan_monit(doc: dict, states: dict, state: ApplianceState, live: bool,
         return Step(MONIT_FIELD, (*actions, Refuse(
             f"/{MONIT_LINK} is there and is not keel's link to {target}:"
             " it is not replaced; move it away and apply again"),))
-    monitor = doc.get("monitor")
-    wanted = included if monitor is None else monitor.get("enabled") is True
+    wanted = monit_wanted(doc, included)
+    if doc.get("monitor") is None and wanted and not included and \
+            not os.path.isdir(os.path.join(state.root, MONIT_DIR)):
+        # the default of a node of a pair (keel#389), and monit is not
+        # installed: nothing reads the include, so none is made
+        actions.append(Note(f"not included: /{MONIT_DIR} is not there"
+                            " (monit is not installed)"))
+        wanted = False
     written = state.monit_file.text != rendered.text
     if written:
         actions.append(WriteFile(MANIFEST_MONIT, rendered.text, MODE, None,
