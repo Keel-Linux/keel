@@ -28,7 +28,8 @@ file of `patroni@<scope>.service` (Debian's unit reads
   refuses a client certificate with a common name, so Patroni presents a
   client certificate without one and authenticates as the etcd user
   `keel-patroni-<scope>` with a password; that user's role holds only
-  the keys of its cluster, under NAMESPACE;
+  the keys of its cluster, under NAMESPACE. `use_proxies` keeps Patroni
+  on the gateway listeners: etcd's member list names the gRPC ports;
 - **pg_hba**: the replication user from each copy and from ::1. The
   line from ::1 is required: without it Patroni cannot read the timeline
   of a replica and does not elect (the real test of 0101);
@@ -154,6 +155,10 @@ def render(patroni: dict, replication_password: str, etcd_password: str,
             "hosts": [_host(str(one), GATEWAY_PORT)
                       for one in patroni["etcd"]["hosts"]],
             "protocol": "https",
+            # the hosts are the gateway listeners: without this Patroni
+            # asks etcd for its members and then uses their client URLs,
+            # which speak gRPC only (BadStatusLine in the real test)
+            "use_proxies": True,
             "cacert": ETCD_CA,
             "cert": client_cert(scope),
             "key": client_key(scope),

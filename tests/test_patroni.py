@@ -182,6 +182,7 @@ class TestConf(unittest.TestCase):
         etcd = self.render()["etcd3"]
         self.assertEqual(etcd["hosts"][0], f"[{A2}]:2378")
         self.assertEqual(etcd["protocol"], "https")
+        self.assertIs(etcd["use_proxies"], True)
         self.assertEqual(etcd["username"], "keel-patroni-main")
         self.assertEqual(etcd["password"], "etcd-pw")
         self.assertEqual(etcd["cert"], "/etc/keel/patroni/main.crt")
