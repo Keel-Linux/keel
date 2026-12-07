@@ -1,0 +1,18 @@
+#!/bin/sh
+# Patroni's on_role_change callback (handbook decision 0101). Patroni
+# runs it as postgres with three arguments: the action, the new role and
+# the scope. postgres cannot change wg0, so this only writes the role to
+# a file; keel-patroni-role.path sees the change and runs
+# keel database patroni-role as root, which asks Patroni for the truth.
+set -eu
+dir="${KEEL_PATRONI_ROLE_DIR:-/run/keel/patroni}"
+role="${2:-}"
+scope="${3:-}"
+case "$scope" in
+  ''|*[!a-z0-9-]*) echo "patroni-callback: bad scope '$scope'" >&2; exit 2 ;;
+esac
+case "$role" in
+  ''|*[!a-z_]*) echo "patroni-callback: bad role '$role'" >&2; exit 2 ;;
+esac
+printf '%s %s\n' "$role" "$(date +%s)" > "$dir/.$scope.role"
+mv -f "$dir/.$scope.role" "$dir/$scope.role"
