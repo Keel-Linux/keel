@@ -1,3 +1,38 @@
+keel (0.23.142) unstable; urgency=medium
+
+  * keel#391, the parts of the Patroni path of decision 0101 that the
+    real test of 2026-12-07 made by hand:
+  * Patroni's etcd user and certificate. keel spec apply on a copy asks
+    the root's holder for Patroni's client certificate for etcd, with no
+    common name (etcd's gateway refuses one with a CN), when it is
+    missing, has a third of its life left, or was asked with another
+    password. The holder binds the scope to the copies of the first
+    request, makes the etcd user keel-patroni-<scope> with the password
+    of patroni.etcd.secret (on etcdctl's standard input only), and its
+    role holds /keel-patroni/<scope>/ only. The mesh's root goes beside
+    the certificate, in /etc/keel/patroni/ca.crt.
+  * One etcd voter per centre. A copy is an etcd voter only when
+    patroni.etcd.hosts names it, and the list names at most one copy of
+    each centre and at least 2 members. The other copy of a centre
+    declares overlays.etcd: disabled and joins no etcd cluster; keel
+    mesh status says so.
+  * Patroni's REST API: restapi.allowlist holds the copies and ::1, with
+    allowlist_include_members, so a mesh peer that is not a copy cannot
+    change the configuration, switch over or restart.
+  * The firewall (0097): on wg0, from the copies only, 5432 and 8008, and
+    2378 on the etcd voter; 5432 from patroni.clients. The manifest's
+    mesh port 5432 no longer opens to each mesh peer on a Patroni copy.
+    Patroni's sockets and its VIP count as declared for rule B. The VIP
+    is a deprecated address, which the kernel never takes as a source,
+    so it is in no set (measured in a network namespace).
+  * keel database promote on a copy asks its own Patroni for a
+    switchover, or with --old-primary-gone for a failover, only to a
+    synchronous standby. The check address (0045, section 10 A) of a
+    copy answers 200 only on the leader that carries the VIP and takes
+    writes, with a token from the spec.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 16:00:00 +0000
+
 keel (0.23.141) unstable; urgency=medium
 
   * Decision 0101, item 3: the Patroni path for a PostgreSQL database,
