@@ -111,7 +111,7 @@ def reconcile(root: str, doc: dict, run: vipnet.Run, output: vipnet.Output,
         return []
     own = ask(_url(patroni, "patroni"))
     if own is None:
-        return ["Patroni's REST API does not answer: no change"]
+        return _silent(doc, patroni, run, output, ask)
     cluster = ask(_url(patroni, "cluster"))
     leading = str(own.get("role")) in LEADER_ROLES
     role = dbpair.PRIMARY if leading else dbpair.REPLICA
@@ -129,6 +129,32 @@ def reconcile(root: str, doc: dict, run: vipnet.Run, output: vipnet.Output,
     leader = leader_of(cluster)
     key = _peer_key(wg, str(leader.get("host"))) if leader else None
     return problems + vipnet.route(iface, wg, vip, key, run, output)
+
+
+def _silent(doc: dict, patroni: dict, run: vipnet.Run,
+            output: vipnet.Output, ask: Fetch) -> list[str]:
+    """This copy's Patroni does not answer: frozen, stopped or busy. Its
+    PostgreSQL can still run and say read-write. When another copy names
+    a leader that is not this copy, the VIP leaves this node, so clients
+    reach the new leader (a frozen agent in the real test of 0101 kept
+    the VIP on the old node). Else nothing changes"""
+    problems = ["Patroni's REST API does not answer here"]
+    vip = str(patroni.get("vip") or "")
+    if not vip:
+        return problems
+    name = str(patroni["name"])
+    for one in patroni["copies"]:
+        if str(one["name"]) == name:
+            continue
+        leader = leader_of(ask(f"http://[{one['address']}]:"
+                               f"{conf.REST_PORT}/cluster"))
+        if leader is not None and str(leader.get("name")) != name:
+            wg = ((doc.get("network") or {}).get("overlay") or {}).get(
+                "wireguard") or {}
+            dropped = vipnet.drop(wireguard.interface(wg), vip, run, output)
+            return problems + [dropped or f"{leader.get('name')} leads:"
+                               " the VIP left this node"]
+    return problems + ["no other copy names a leader: no change"]
 
 
 def _peer_key(wg: dict, address: str) -> str | None:

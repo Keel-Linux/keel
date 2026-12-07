@@ -353,8 +353,33 @@ class TestRole(unittest.TestCase):
         found = patronirole.reconcile(self.root, self.doc, self.run_cmd,
                                       self.output, lambda url: None)
         self.assertIn("does not answer", found[0])
+        self.assertEqual(self.ran, [])
         self.assertEqual(patronirole.reconcile(
             self.root, {}, self.run_cmd, self.output, lambda url: None), [])
+
+    def test_a_silent_patroni_drops_the_vip_when_another_copy_leads(self):
+        def ask(url):
+            if url.endswith("/patroni") or A1 in url:
+                return None
+            return {"members": [member("a2", "leader", A2)]}
+        found = patronirole.reconcile(self.root, self.doc, self.run_cmd,
+                                      lambda argv: f"x {VIP}/128 y", ask)
+        self.assertIn("a2 leads: the VIP left this node", found)
+        self.assertEqual(self.ran[0][:4], ("ip", "-6", "addr", "del"))
+
+    def test_a_silent_patroni_keeps_the_vip_when_nobody_else_leads(self):
+        def ask(url):
+            if url.endswith("/patroni") or A1 in url:
+                return None
+            return {"members": [member("a1", "leader", A1)]}
+        found = patronirole.reconcile(self.root, self.doc, self.run_cmd,
+                                      self.output, ask)
+        self.assertIn("no other copy names a leader: no change", found)
+        self.assertEqual(self.ran, [])
+        doc = copy.deepcopy(self.doc)
+        del doc["database"]["server"]["replication"]["patroni"]["vip"]
+        self.assertEqual(len(patronirole.reconcile(
+            self.root, doc, self.run_cmd, self.output, ask)), 1)
 
     def test_no_vip_writes_the_role_file_only(self):
         doc = copy.deepcopy(self.doc)
