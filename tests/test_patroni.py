@@ -455,17 +455,18 @@ class TestFetch(unittest.TestCase):
         import urllib.request
         with mock.patch.object(urllib.request, "urlopen") as urlopen:
             urlopen.return_value = Answer(b'{"role": "primary"}')
-            self.assertEqual(patronirole.fetch("u"), {"role": "primary"})
+            self.assertEqual(patronirole.fetch("http://[::1]:8008/patroni"), {"role": "primary"})
             urlopen.return_value = Answer(b"[1]")
-            self.assertIsNone(patronirole.fetch("u"))
+            self.assertIsNone(patronirole.fetch("http://[::1]:8008/patroni"))
             urlopen.return_value = Answer(b"not json")
-            self.assertIsNone(patronirole.fetch("u"))
+            self.assertIsNone(patronirole.fetch("http://[::1]:8008/patroni"))
             error = urllib.error.HTTPError("u", 503, "x", {}, None)
             error.read = lambda: b'{"role": "replica"}'
             urlopen.side_effect = error
-            self.assertEqual(patronirole.fetch("u"), {"role": "replica"})
+            self.assertEqual(patronirole.fetch("http://[::1]:8008/patroni"), {"role": "replica"})
             urlopen.side_effect = OSError
-            self.assertIsNone(patronirole.fetch("u"))
+            self.assertIsNone(patronirole.fetch("http://[::1]:8008/patroni"))
+        self.assertIsNone(patronirole.fetch("file:///etc/passwd"))
 
     def test_a_broken_state_file_reads_as_empty(self):
         root = tempfile.mkdtemp()

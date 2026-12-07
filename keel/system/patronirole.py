@@ -53,8 +53,13 @@ Alert = Callable[[str, str], bool]
 def fetch(url: str) -> dict | None:
     """One answer of Patroni's REST API, or None. /patroni answers 503 on
     a replica with a body that still holds the state"""
+    if not url.startswith("http://["):
+        return None
     try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT) as answer:
+        # the URL is keel's own: Patroni's REST API on this copy's literal
+        # overlay address (_url), never a scheme that a spec chooses
+        opened = urllib.request.urlopen(url, timeout=TIMEOUT)  # nosec B310
+        with opened as answer:
             body = answer.read()
     except urllib.error.HTTPError as e:
         body = e.read()
