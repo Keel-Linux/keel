@@ -845,3 +845,16 @@ class TestTheEdges(unittest.TestCase):
                 mock.patch.object(patroniswitch, "promote") as promote:
             self.assertEqual(commands.database_promote(args), 0)
         promote.assert_not_called()
+
+
+class TestMeshStatusOfTheSecondCopy(unittest.TestCase):
+    def test_it_says_it_is_no_voter_by_the_rule_of_one_per_centre(self):
+        from keel.mesh import etcdcare
+        with tempfile.TemporaryDirectory() as root:
+            here = mock.Mock(root=root)
+            here.node.document.return_value = node("a1", "disabled")
+            found = etcdcare.status(here, live=False)
+        self.assertEqual(len(found), 1)
+        self.assertIn("no etcd voter", found[0])
+        self.assertIn("one voter per centre", found[0])
+        self.assertNotIn("not formed", found[0])

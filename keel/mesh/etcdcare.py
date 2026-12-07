@@ -317,6 +317,9 @@ def status(etcd: Etcd, live: bool = True) -> list[str]:
         mode = (doc.get("installation") or {}).get("mode", "not declared")
         return [f"etcd: not on this node (installation.mode {mode}; etcd"
                 " runs on cloud advanced members only)"]
+    from keel.spec import validate_patroni
+    if formed is None and validate_patroni.client_only(doc):
+        return [PATRONI_CLIENT]
     if formed is None and _client(etcd):
         return client_status(etcd, live)
     notes = certificates(etcd)
@@ -394,6 +397,10 @@ def _client(etcd: Etcd) -> bool:
     return observer.client_only(etcd.root)
 
 
+PATRONI_CLIENT = ("etcd: this copy of a Patroni database is no etcd voter"
+                  " (one voter per centre, decision 0101; keel#391): Patroni"
+                  " reads etcd through the gateways of"
+                  " database.server.replication.patroni.etcd.hosts")
 CLIENT = ("etcd: this node is an observer, no etcd member: it reads and"
           " writes etcd as a client")
 
