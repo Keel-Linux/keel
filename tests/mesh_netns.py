@@ -69,6 +69,7 @@ from keel.mesh import inviting, joining, memberd, sync
 from keel.mesh.node import Node
 from keel.mesh.token import parse
 from keel.network import marker, switch, wireguard
+import netns_wait
 from netns_wait import entered
 
 PREFIX = "fd00:6b65:e2e"
@@ -265,6 +266,11 @@ def handshakes(iface: str = "wg0") -> dict[str, int]:
 
 
 CHILDREN: list[subprocess.Popen] = []
+# the longest the driver waits for one line of a joiner: the join, its
+# confirmation window and the pings after it, or a check (300 s) and its
+# ping (60 s); a joiner that hangs then fails the driver with what it
+# said, within the test's 600 s (keel#352)
+ANSWER_S = 420
 CAPABILITIES: list[str] = []
 NETEM = os.environ.get("MESH_NETEM", "").split()
 
@@ -313,9 +319,12 @@ def members_service(here: Node, log) -> tuple[threading.Thread,
                                                threading.Event]:
     """keel-mesh-members: the root helper, and its listener"""
     stop = threading.Event()
+    # a daemon, as each thread of the driver: a driver that failed ends,
+    # and the test reads why, instead of waiting for its timeout with
+    # no output (CI 2026-11-07, keel#352)
     service = threading.Thread(target=memberd.serve, args=(
         sync.Syncer(here, utcnow, log), stop), kwargs={
-        "start": members_listener})
+        "start": members_listener}, daemon=True)
     service.start()
     return service, stop
 
@@ -381,30 +390,31 @@ def invite(root: str, path: str, name: str, port: int) -> str:
 
 def run_joiner(pid: int, token_text: str, name: str,
                after: str = "-") -> subprocess.Popen:
-    return subprocess.Popen(
+    process = subprocess.Popen(
         ["nsenter", "-t", str(pid), "-n", sys.executable, __file__, "join",
          token_text, f"{LINKS[name]}::2", after], stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    CHILDREN.append(process)
+    return process
 
 
-def result(process: subprocess.Popen, prefix: str = "RESULT ") -> dict:
+def result(process: subprocess.Popen, prefix: str = "RESULT ",
+           upto: float = ANSWER_S) -> dict:
     """The next line of `process` that starts with `prefix`, read as it
-    comes: a member that stays prints more later"""
-    seen = []
-    for line in process.stdout:
-        if line.startswith(prefix):
-            return json.loads(line[len(prefix):])
-        seen.append(line)
-    raise RuntimeError(f"no {prefix.strip()}: {''.join(seen)[-3000:]}\n"
-                       f"{process.stderr.read()[-3000:]}")
+    comes: a member that stays prints more later. Bounded: a child that
+    hangs fails the driver with what it said (keel#352)"""
+    said = netns_wait.line(process, prefix, upto)
+    return json.loads(said[len(prefix):])
 
 
-def accept_line(process: subprocess.Popen) -> str:
-    """The line a joiner that fell back prints, as an operator reads it"""
-    for text in process.stdout:
-        if text.startswith("keel mesh accept "):
-            return text.split()[-1]
-    return ""
+def accept_line(process: subprocess.Popen, upto: float = ANSWER_S) -> str:
+    """The line a joiner that fell back prints, as an operator reads it;
+    "" when the joiner ended without one"""
+    try:
+        said = netns_wait.line(process, "keel mesh accept ", upto)
+    except RuntimeError:
+        return ""
+    return said.split()[-1]
 
 
 def inviter() -> None:
@@ -436,7 +446,8 @@ def inviter() -> None:
                               start=Spawned)
     codes = []
     thread = threading.Thread(target=lambda: codes.append(
-        inviting.serve_invite(a_side, parse(first, utcnow()).invite_id)))
+        inviting.serve_invite(a_side, parse(first, utcnow()).invite_id)),
+        daemon=True)
     thread.start()
     listening(f"{LINKS['B']}::1", 51900)
     b_process = run_joiner(pids["B"], first, "B", "serve")
