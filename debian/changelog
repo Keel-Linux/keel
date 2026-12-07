@@ -47,6 +47,19 @@ keel (0.23.141) unstable; urgency=medium
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
 
+keel (0.23.138) unstable; urgency=medium
+
+  * keel#389: a node that keel-init made in a cloud mode has no monitor
+    section, so Monit did not read the manifest's checks and a stopped
+    service of the pair (Redis in the Nextcloud failure campaign) stayed
+    stopped. On a node of a pair (cloud_simple, cloud_advanced) with no
+    monitor section, apply now includes /etc/keel/monit/keel-manifest.conf
+    from /etc/monit/conf.d/ when monit is installed, and keel diff
+    compares that link. monitor.enabled: false still removes it; a node in
+    simple with no section is left as it is.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 14:30:00 +0000
+
 keel (0.23.133) unstable; urgency=medium
 
   * keel#379: keel mesh status on an observer that is no etcd member

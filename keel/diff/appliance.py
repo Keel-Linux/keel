@@ -13,6 +13,7 @@ with the default apply converges it to, and said to be not declared.
 """
 
 import ipaddress
+import posixpath
 import shutil
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -359,11 +360,14 @@ def monit_fields(declared: dict, resolved, states: dict,
         fields = [FieldDiff("derived.monit", DRIFT, RENDERED,
                             DIFFERS if file.readable else None)]
     included = tree.readlink(monit.LINK) == "/" + monit.PATH
-    monitor = declared.get("monitor")
     key = "derived.monit.included"
-    if monitor is None:
+    wanted = monit.wanted_or_none(declared)
+    if declared.get("monitor") is None and \
+            not tree.exists(posixpath.dirname(monit.LINK)):
+        # the default of a node of a pair needs monit installed (keel#389)
+        wanted = None
+    if wanted is None:
         return fields + [FieldDiff(key, NOT_COMPARED, None, included,
                                    NO_MONITOR)]
-    wanted = isinstance(monitor, dict) and monitor.get("enabled") is True
     return fields + [FieldDiff(key, SAME if wanted == included else DRIFT,
                                wanted, included)]
