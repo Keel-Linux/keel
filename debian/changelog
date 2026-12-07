@@ -1,3 +1,36 @@
+keel (0.23.147) unstable; urgency=medium
+
+  * keel#387: a node of a MariaDB pair writes its binary log and InnoDB
+    crash safe together: sync_binlog 1 and innodb_flush_log_at_trx_commit
+    1 in the pair's drop-in. A drop-in of an older keel that lacks only
+    these two lines gets them at the next apply, and the running server
+    takes them with SET GLOBAL, with no restart. sync_binlog 1 is for the
+    node that takes writes: keel database follow sets it on the holder
+    before it takes a write, and sets 0 on a replica that replicates (its
+    serial apply with 1 lagged 401 s in the real test); keel database
+    watch sets the value of the role at each run, so a pair of an older
+    keel gets it within 30 s of the package upgrade. An old primary that a
+    rejoin connected to the holder, and whose SQL thread then stopped on
+    a row it already held (1062) or lacked (1032), is reseeded from the
+    holder by keel database follow with no person: the dump of the
+    rejoin is kept, the schemas are dropped after it, and one alert goes
+    out. Any other error, or a stop with no rejoin, waits for the
+    operator as before.
+  * D10 of the real test of keel#387: after a power-off of the MariaDB
+    primary under writes, one transaction that it logged and never
+    acknowledged made its rejoin refuse it as diverged. The old primary
+    now reseeds itself from the holder, its dump kept, only when the
+    errant transactions are its own, and its last local sample while it
+    was writable (keel database position keeps it on its disk) had a
+    replica and semi-synchronous commits, at most 7 s before its newest
+    binary log write, a window shorter than the semi-synchronous timeout
+    in force at the sample (recorded with it): every write it
+    acknowledged then had the replica's ACK. Otherwise it stays diverged
+    as before. The alert names the dump
+    in both cases.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 14:00:00 +0000
+
 keel (0.23.142) unstable; urgency=medium
 
   * The Monit check of keel's firewall table runs `keel firewall check`

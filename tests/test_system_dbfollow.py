@@ -53,7 +53,9 @@ class Server:
                  bypass: str = "'root'@'localhost'\n'admin'@'localhost'\n",
                  dump_fails: bool = False, slave_pos: str = "",
                  log_bin: str = "1", clients: tuple = (),
-                 server_id: str | None = None):
+                 server_id: str | None = None, sql_errno: str = "0",
+                 sql_error: str = ""):
+        self.sql_errno, self.sql_error = sql_errno, sql_error
         self.log_bin = log_bin
         # an old primary by default: its binary log is its own writes, so
         # its server id is the one of its newest GTID
@@ -90,7 +92,8 @@ class Server:
                 + "     Read_Master_Log_Pos: 10\n"
                 + "   Relay_Master_Log_File: b.000002\n"
                 + "     Exec_Master_Log_Pos: 10\n"
-                + "          Last_SQL_Error: \n")
+                + f"          Last_SQL_Errno: {self.sql_errno}\n"
+                + f"          Last_SQL_Error: {self.sql_error}\n")
 
     def __call__(self, argv, **kwargs):
         argv = list(argv)
@@ -578,6 +581,87 @@ class TestTheReplica(FollowTestCase):
         self.assertTrue(kept[0].startswith("rejoin-"), kept)
         self.assertIsNone(dbfollow.diverged(self.all[1].root))
 
+    def errant_after_power_off(self, alone: bool = False,
+                               sample_age: float = 1.0,
+                               errant_server: str = "2",
+                               sample: bool = True,
+                               timeout_ms: int | None = 30000):
+        """The old primary B (server id 2) logged 0-2-25 that the holder
+        lacks (D10 of the real test of keel#387: a power-off under
+        writes). Its last local position sample is `sample_age` s older
+        than its newest binary log write"""
+        import time as clock
+        self.pair_nodes()
+        root = self.all[1].root
+        binlog = os.path.join(root, "var/lib/mysql",
+                              f"{mariadb.BINLOG}.000002")
+        os.makedirs(os.path.dirname(binlog), exist_ok=True)
+        with open(binlog, "w") as fob:
+            fob.write("x")
+        written = clock.time() - 100
+        os.utime(binlog, (written, written))
+        if sample:
+            path = os.path.join(root, dbposition.LOCAL_SAMPLE)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fob:
+                json.dump({"at": written - sample_age, "alone": alone,
+                           "position": "0-2-24", "timeout_ms": timeout_ms},
+                          fob)
+        server = Server(binlog_state=f"0-{errant_server}-25",
+                        binlog_pos=f"0-{errant_server}-25",
+                        holder_state="0-1-5,0-2-20", server_id="2")
+        with mock.patch.object(dbfollow, "_seed") as seeded, \
+                mock.patch("keel.monitor.alerting.alert",
+                           return_value=True) as alerted:
+            found = self.follow(1, server)
+        return found, seeded, alerted
+
+    def test_an_errant_tail_never_acknowledged_is_reseeded(self):
+        """D10: the last sample before the power-off had a replica and
+        semi-synchronous commits, so every write the node acknowledged
+        had the replica's ACK, and the errant tail was never
+        acknowledged: the node reseeds itself, its dump kept"""
+        found, seeded, alerted = self.errant_after_power_off()
+        self.assertIsNone(found.problem, found.lines)
+        self.assertEqual(seeded.call_count, 1)
+        self.assertIsNone(dbfollow.diverged(self.all[1].root))
+        self.assertEqual(alerted.call_count, 1)
+        self.assertIn("rejoin-", alerted.call_args.args[3])
+        self.assertIn("never acknowledged", alerted.call_args.args[3])
+
+    def test_an_errant_tail_of_a_node_that_committed_alone_is_refused(self):
+        found, seeded, alerted = self.errant_after_power_off(alone=True)
+        seeded.assert_not_called()
+        self.assertIn("diverged", found.problem)
+        self.assertIn("rejoin-", alerted.call_args.args[3])
+
+    def test_an_old_sample_does_not_prove_the_tail(self):
+        found, seeded, _ = self.errant_after_power_off(sample_age=60.0)
+        seeded.assert_not_called()
+        self.assertIn("diverged", found.problem)
+
+    def test_a_timeout_shorter_than_the_window_does_not_prove_it(self):
+        """a fallback, and a write acknowledged alone, can come after the
+        timeout: with one shorter than the window it can fit in it"""
+        found, seeded, _ = self.errant_after_power_off(timeout_ms=5000)
+        seeded.assert_not_called()
+        self.assertIn("diverged", found.problem)
+
+    def test_a_sample_with_no_timeout_does_not_prove_it(self):
+        found, seeded, _ = self.errant_after_power_off(timeout_ms=None)
+        seeded.assert_not_called()
+        self.assertIn("diverged", found.problem)
+
+    def test_no_sample_does_not_prove_the_tail(self):
+        found, seeded, _ = self.errant_after_power_off(sample=False)
+        seeded.assert_not_called()
+        self.assertIn("diverged", found.problem)
+
+    def test_errant_writes_of_another_server_are_refused(self):
+        found, seeded, _ = self.errant_after_power_off(errant_server="7")
+        seeded.assert_not_called()
+        self.assertIn("diverged", found.problem)
+
     def test_an_old_primary_with_errant_gtids_stays_read_only_and_alerts(
             self):
         self.pair_nodes()
@@ -700,6 +784,97 @@ class TestTheReplica(FollowTestCase):
         self.pair_nodes()
         found = self.follow(1, Server(replicating_from=address(0),
                                       sql_running="No"))
+        self.assertIn("SQL thread stopped", found.problem)
+
+    def test_the_holder_syncs_its_binary_log_before_it_takes_writes(self):
+        """keel#387: sync_binlog 1 before read_only goes off"""
+        self.pair_nodes()
+        server = Server(read_only="ON")
+        found = self.follow(0, server)
+        self.assertIsNone(found.problem, found.lines)
+        durable = server.sent.index(mariadb.HOLDER_DURABLE)
+        self.assertLess(durable,
+                        server.sent.index("SET GLOBAL read_only = OFF;\n"))
+
+    def test_the_replica_does_not_sync_its_binary_log_each_apply(self):
+        """keel#387: the replica's apply with sync_binlog 1 lagged 401 s"""
+        self.pair_nodes()
+        server = Server(replicating_from=address(0), read_only="ON")
+        found = self.follow(1, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertIn(mariadb.REPLICA_DURABLE, server.sent)
+        self.assertNotIn(mariadb.HOLDER_DURABLE, server.sent)
+
+    def rejoined_then_stopped(self, errno: str, holder: str | None = None
+                              ) -> tuple[Server, dbfollow.Followed, mock.Mock,
+                                         mock.Mock]:
+        """An old primary rejoined by GTID, then its SQL thread stopped
+        on `errno` (keel#387)"""
+        self.pair_nodes()
+        first = Server(read_only="OFF", binlog_state="0-2-20",
+                       binlog_pos="0-2-20", holder_state="0-1-5,0-2-20")
+        found = self.follow(1, first)
+        self.assertIn("rejoined: no errant GTID", "\n".join(found.lines))
+        if holder is not None:
+            record = os.path.join(self.all[1].root, dbfollow.REJOINED)
+            with open(record) as fob:
+                data = json.load(fob)
+            data["holder"] = holder
+            with open(record, "w") as fob:
+                json.dump(data, fob)
+        server = Server(replicating_from=address(0), read_only="ON",
+                        sql_running="No", sql_errno=errno,
+                        sql_error=f"Could not execute Write_rows_v1 event;"
+                        f" error {errno}", binlog_state="0-2-20,0-1-21",
+                        binlog_pos="0-1-21", holder_state="0-1-5,0-2-20")
+        with mock.patch.object(dbfollow, "_seed") as seeded, \
+                mock.patch("keel.monitor.alerting.alert",
+                           return_value=True) as alerted:
+            found = self.follow(1, server)
+        return server, found, seeded, alerted
+
+    def test_a_duplicate_key_right_after_the_rejoin_reseeds_it(self):
+        """keel#387: the old primary's binary log lost its tail in a
+        crash (sync_binlog 0) while InnoDB kept the commits; the replay
+        of the holder's events stopped on a duplicate key, and a person
+        had to reseed it. The dump of the rejoin holds what this node
+        had, so it is reseeded from the holder with no person"""
+        server, found, seeded, alerted = self.rejoined_then_stopped("1062")
+        self.assertIsNone(found.problem, found.lines)
+        self.assertEqual(seeded.call_count, 1)
+        self.assertEqual(seeded.call_args.args[1], address(0))
+        self.assertEqual(seeded.call_args.args[4], ("shop",))
+        joined = "\n".join(found.lines)
+        self.assertIn("keel#387", joined)
+        self.assertIn("rejoin-", joined)
+        self.assertEqual(alerted.call_count, 1)
+        self.assertIn("reseeded", alerted.call_args.args[2])
+        # the dump of the rejoin is the one kept: no second dump
+        self.assertFalse(any(one[0] == "mariadb-dump" for one in server.argv))
+
+    def test_a_missing_row_right_after_the_rejoin_reseeds_it(self):
+        _, found, seeded, _ = self.rejoined_then_stopped("1032")
+        self.assertIsNone(found.problem, found.lines)
+        self.assertEqual(seeded.call_count, 1)
+
+    def test_another_error_after_the_rejoin_waits_for_the_operator(self):
+        _, found, seeded, _ = self.rejoined_then_stopped("1146")
+        seeded.assert_not_called()
+        self.assertIn("SQL thread stopped", found.problem)
+
+    def test_a_rejoin_of_another_holder_does_not_reseed(self):
+        _, found, seeded, _ = self.rejoined_then_stopped(
+            "1062", holder="2001:db8::99")
+        seeded.assert_not_called()
+        self.assertIn("SQL thread stopped", found.problem)
+
+    def test_a_duplicate_key_with_no_rejoin_waits_for_the_operator(self):
+        self.pair_nodes()
+        with mock.patch.object(dbfollow, "_seed") as seeded:
+            found = self.follow(1, Server(replicating_from=address(0),
+                                          sql_running="No",
+                                          sql_errno="1062"))
+        seeded.assert_not_called()
         self.assertIn("SQL thread stopped", found.problem)
 
     def test_without_the_certificate_or_the_credential_nothing_follows(self):

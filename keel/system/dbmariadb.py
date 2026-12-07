@@ -107,10 +107,41 @@ HEADER = (
 # (measured: "Waiting for semi-sync ACK from slave" for 9.9 s). A
 # connected replica that does not answer still costs the 10 s;
 # a replica that hears nothing from its primary for 10 s (heartbeats
-# every 5) reconnects, instead of MariaDB's 60.
+# every 5) reconnects, instead of MariaDB's 60. The binary log and InnoDB
+# are made durable together at each commit (sync_binlog 1 with
+# innodb_flush_log_at_trx_commit 1, the crash-safe pair MariaDB
+# documents): with sync_binlog 0 a primary that crashed kept in InnoDB
+# commits whose binary log tail was lost, and its rejoin stopped on a
+# duplicate key (keel#387).
+DURABLE_LINES = (
+    "sync_binlog = 1\n"
+    "innodb_flush_log_at_trx_commit = 1\n"
+)
+DURABLE_NOW = (
+    "SET GLOBAL sync_binlog = 1;\n"
+    "SET GLOBAL innodb_flush_log_at_trx_commit = 1;\n"
+)
+# The binary log of a replica that replicates is synced by the kernel,
+# not at each transaction it applies: with sync_binlog 1 there, the
+# serial apply of log_slave_updates costs one fsync per transaction, and
+# in the real test (keel#387, BR2 at a load of 9 on 4 CPUs) the replica
+# applied about 1.8 uploads/s against 3/s written, its lag reached 401 s
+# and the promotion after a zone power-off waited 97 s for the drain.
+# What a replica applied is on its primary, and its position is in
+# InnoDB (gtid_slave_pos, innodb_flush_log_at_trx_commit 1 on both), so
+# a crash of the replica loses nothing it acknowledged: it goes on from
+# that position. The holder sets sync_binlog 1 before it takes a write
+# (keel.system.dbfollow), and the drop-in keeps 1 for the boot, where
+# both nodes are read only.
+HOLDER_DURABLE = DURABLE_NOW
+REPLICA_DURABLE = (
+    "SET GLOBAL sync_binlog = 0;\n"
+    "SET GLOBAL innodb_flush_log_at_trx_commit = 1;\n"
+)
 PAIR_LINES = (
     "log_bin = {binlog}\n"
     "binlog_format = ROW\n"
+    + DURABLE_LINES +
     "log_slave_updates = ON\n"
     "gtid_strict_mode = ON\n"
     "rpl_semi_sync_master_enabled = ON\n"
@@ -276,6 +307,14 @@ def pair_dropin_text(
                                    timeout=SEMI_SYNC_TIMEOUT_MS))
     lines.append(tls)
     return "".join(lines)
+
+
+def without_durability(text: str) -> str:
+    """A pair's drop-in without the lines of keel#387: what an older
+    keel wrote"""
+    durable = set(DURABLE_LINES.splitlines(keepends=True))
+    return "".join(line for line in text.splitlines(keepends=True)
+                   if line not in durable)
 
 
 def role_dropin_text() -> str:

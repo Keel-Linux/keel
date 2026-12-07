@@ -16,7 +16,7 @@ have no twin there:
 | held, by this node's newest claim, and on wg0 | the server made writable: a replica that lacks nothing the old primary's record names (keel.system.dbposition, keel#271) drained and promoted (keel.system.dbreadonly), read_only off, READ_ONLY ADMIN back; a server that replicates from nobody and is read only (restarted, or fenced) first waits up to REPLICA_WAIT for its replica (keel#242) |
 | held, by this node's newest claim, and not on wg0 | read_only on, the root lock; nothing else (keel#104) |
 | no claim, on a paired node | the same: read only until a claim is proven (keel#104) |
-| held by the other member; released or fenced here | read_only on at once, the root lock, then replication from the holder: a fresh server seeded, one already following it left alone, a replica of a cloud mode at its first pairing (it never replicated and logged no write of its own) seeded with its first-boot schemas dropped after a dump, an old primary rejoined by GTID when it holds nothing the holder lacks, else left read only, reported and alerted |
+| held by the other member; released or fenced here | read_only on at once, the root lock, then replication from the holder: a fresh server seeded, one already following it left alone (or reseeded when its SQL thread stopped on error 1062 or 1032 right after a rejoin of this holder, keel#387), a replica of a cloud mode at its first pairing (it never replicated and logged no write of its own) seeded with its first-boot schemas dropped after a dump, an old primary rejoined by GTID when it holds nothing the holder lacks, else left read only, reported and alerted |
 | no claim yet, declared replica | the replica's row above, from the other member (0020) |
 
 A claim of this node's own is not a proof that it holds the VIP now: a
@@ -94,6 +94,14 @@ DIVERGED = "var/lib/keel/database/diverged"
 # the rejoin's last dump and the GTID state it holds: a read-only node's
 # state does not move, so the watch's follow each 30 s does not dump again
 REJOIN_DUMP = "var/lib/keel/database/rejoin-dump"
+# the rejoin that connected this node to its holder, and the dump kept
+# before it (keel#387): a SQL thread that then stops on a row the node
+# already holds, or lacks, is reseeded from the holder with no person
+REJOINED = "var/lib/keel/database/rejoined"
+# the errors of a row this node holds and the holder's event adds again
+# (1062, a duplicate key), or lacks and the event changes (1032): the
+# binary log of a crashed primary lost a tail that InnoDB kept
+RESEED_ERRORS = ("1062", "1032")
 FOLLOW_LOCK = dbreadonly.REPLICATION_LOCK
 BACKUPS = "var/backups/keel/mariadb"
 DROPIN_MODE = 0o644
@@ -162,8 +170,26 @@ DIVERGED_TEXT = (
     " transactions the new primary at {holder} lacks: {errant}. It stays"
     " read only and is not connected. Reseed it from the holder with"
     " `keel spec apply --system-only --destroy-local-database` (a dump of"
-    " what it holds is kept under /{backups} first), or reconcile by hand"
-    " and run `keel database follow`."
+    " what it holds is kept under /{backups} first: {dump}), or reconcile"
+    " by hand and run `keel database follow`."
+)
+UNACKED_TITLE = ("the old primary was reseeded: its errant writes were"
+                 " never acknowledged")
+UNACKED_TEXT = (
+    "{host}: this node was the primary of {vip} and came back holding"
+    " transactions the new primary at {holder} lacks: {errant}. They were"
+    " never acknowledged to a client: {why} (keel#387, D10). It is"
+    " reseeded from the new primary with no person; what it held is kept"
+    " in the dump {dump}."
+)
+
+RESEEDED_TITLE = "the old primary was reseeded from the new primary"
+RESEEDED_TEXT = (
+    "{host}: this node rejoined the new primary at {holder} of {vip}, and"
+    " its SQL thread stopped at once on a row it already held or lacked"
+    " (error {errno}): its binary log lost a tail that InnoDB kept, in a"
+    " crash (keel#387). It is reseeded from the new primary with no"
+    " person. What it held before the rejoin is kept in the dump {dump}."
 )
 
 
@@ -599,6 +625,12 @@ def _read_only(root: str, state: DatabaseState, found: Followed,
     if problem:
         found.fail(problem)
         return False
+    # keel#387: a replica's apply does not sync its binary log at each
+    # transaction (keel.system.dbmariadb.REPLICA_DURABLE)
+    problem = _send(runner, mariadb.REPLICA_DURABLE)
+    if problem:
+        found.say(f"sync_binlog 0 could not be set on the replica:"
+                  f" {problem}; its apply is slower")
     return True
 
 
@@ -609,6 +641,13 @@ def _primary(root: str, state: DatabaseState, found: Followed,
     was no longer proven after the wait for the replica"""
     replicating = bool(state.status.lines())
     if replicating and lags():
+        return True
+    # keel#387: the binary log synced at each commit before the server
+    # takes a write, so a crash never leaves InnoDB ahead of it
+    problem = _send(runner, mariadb.HOLDER_DURABLE)
+    if problem:
+        found.fail(f"sync_binlog 1 could not be set before the server takes"
+                   f" writes: {problem}")
         return True
     if replicating:
         problem = dbreadonly.promote(root, PromoteReplica(DRAIN_TIMEOUT),
@@ -642,6 +681,7 @@ def _primary(root: str, state: DatabaseState, found: Followed,
         found.say("READ_ONLY ADMIN given back to the accounts the replica"
                   " took it from")
     _forget_divergence(root)
+    _forget_rejoin(root)
     return True
 
 
@@ -782,6 +822,9 @@ def _replica(root: str, doc: dict, server: dict, state: DatabaseState,
             _forget_divergence(root)
             _unfence(root, host, port, state, found, runner)
             return
+        if not confirmed and _reseed_after_rejoin(root, host, port, state,
+                                                  found, runner):
+            return
         if not confirmed:
             found.fail(f"this node replicates from [{host}]:{port} and its"
                        f" SQL thread stopped ({error}); run keel spec apply"
@@ -890,6 +933,7 @@ def _seed(root: str, host: str, port: int, state: DatabaseState,
     found.say(f"seeded from [{host}]:{port} and replicating from it over"
               " TLS")
     _forget_divergence(root)
+    _forget_rejoin(root)
 
 
 def _rejoin(root: str, host: str, port: int, state: DatabaseState,
@@ -931,7 +975,23 @@ def _rejoin(root: str, host: str, port: int, state: DatabaseState,
             {"gtid": own_state, "path": kept}, sort_keys=True) + "\n", 0o600)
         found.say(f"a dump of what this node holds is kept at {kept}")
     if errant and not confirmed:
-        _diverged(root, state, host, errant, found)
+        why = _never_acknowledged(root, errant, runner)
+        if why is None:
+            _diverged(root, state, host, errant, found, kept)
+            return
+        found.say(f"{len(errant)} errant GTID(s) ({dbgtid.describe(errant)})"
+                  f" were never acknowledged: {why}; this node is reseeded"
+                  f" from the holder, the dump kept at {kept}")
+        _journal(f"database.server.role: errant GTID(s)"
+                 f" {dbgtid.describe(errant)} never acknowledged ({why});"
+                 f" reseeded from [{host}]:{port}, the dump kept at {kept}")
+        _seed(root, host, port, state, tuple(held), found, runner)
+        if found.problem is None:
+            alerting.alert(root, lambda line: found.say(line),
+                           UNACKED_TITLE, UNACKED_TEXT.format(
+                               host=os.uname().nodename, vip=state.pair.vip,
+                               holder=host, errant=dbgtid.describe(errant),
+                               why=why, dump=kept), CHECK)
         return
     if errant:
         found.say(f"confirmed with --destroy-local-database: {len(errant)}"
@@ -958,6 +1018,68 @@ def _rejoin(root: str, host: str, port: int, state: DatabaseState,
     found.say(f"rejoined: no errant GTID, replicating from [{host}]:{port}"
               f" over TLS from {own_pos or 'the start'}")
     _forget_divergence(root)
+    _write(root, REJOINED, json.dumps(
+        {"holder": host, "port": port, "dump": kept,
+         "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
+        sort_keys=True) + "\n", 0o600)
+
+
+def _rejoined(root: str) -> dict | None:
+    try:
+        with open(os.path.join(root, REJOINED)) as fob:
+            found = json.load(fob)
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def _forget_rejoin(root: str) -> None:
+    try:
+        os.remove(os.path.join(root, REJOINED))
+    except FileNotFoundError:
+        pass
+
+
+def _reseed_after_rejoin(root: str, host: str, port: int,
+                         state: DatabaseState, found: Followed,
+                         runner) -> bool:
+    """keel#387: this node was connected to `host` by a rejoin, and its
+    SQL thread stopped on a row it holds or lacks (RESEED_ERRORS). Since
+    the rejoin it only applied the holder's events (it is read only), so
+    the dump kept before the rejoin and the holder hold everything: it
+    is reseeded from the holder, its schemas dropped after the dump,
+    with one alert. Whether it did. Any other error, a rejoin of another
+    holder, or no rejoin at all waits for the operator as before: a
+    replica is never rebuilt on a guess"""
+    errno = (field_lines(state.status).get("Last_SQL_Errno") or "").strip()
+    record = _rejoined(root)
+    if errno not in RESEED_ERRORS or record is None or \
+            str(record.get("holder") or "") != host or \
+            str(record.get("port") or "") != str(port):
+        return False
+    dump = str(record.get("dump") or "")
+    if not dump or not os.path.isfile(dump):
+        dump = _dump(root, runner)
+        if dump.startswith("not kept"):
+            found.fail(f"a dump of what this node holds was {dump}; nothing"
+                       " was changed")
+            return True
+    found.say(f"the SQL thread stopped on error {errno} right after the"
+              f" rejoin of [{host}]:{port}: the binary log of this old"
+              f" primary lost a tail that InnoDB kept (keel#387); it is"
+              f" reseeded from the holder, the dump kept at {dump}")
+    _journal(f"database.server.role: reseeded from [{host}]:{port} after"
+             f" error {errno} right after the rejoin (keel#387); the dump"
+             f" of what it held is kept at {dump}")
+    held = mariadb.user_schemas((state.schemas.text or "").splitlines())
+    _seed(root, host, port, state, tuple(held), found, runner)
+    if found.problem is None:
+        alerting.alert(root, lambda line: found.say(line), RESEEDED_TITLE,
+                       RESEEDED_TEXT.format(
+                           host=os.uname().nodename, holder=host,
+                           vip=state.pair.vip if state.pair else "the VIP",
+                           errno=errno, dump=dump), CHECK)
+    return True
 
 
 def _journal(line: str) -> None:
@@ -968,8 +1090,74 @@ def _journal(line: str) -> None:
     syslog.syslog(syslog.LOG_WARNING, line)
 
 
+# how much older than the newest write of the binary log the last local
+# sample may be, for the proof of _never_acknowledged: a turn of the
+# position's publisher and its question (keel.system.dbposition), the
+# window the gate of keel#271 already names as its limit
+SAMPLE_WINDOW = dbposition.POLL + dbposition.SAMPLE_TIMEOUT
+
+
+def _never_acknowledged(root: str, errant: list[str], runner) -> str | None:
+    """Why the errant transactions of this old primary were never
+    acknowledged to a client (D10 of the real test of keel#387), or None
+    when that is not proven. All must hold:
+
+    - they are this node's own writes (its server id);
+    - its last local sample while it was writable
+      (keel.system.dbposition.LOCAL_SAMPLE) says that a replica was
+      connected and the semi-synchronous status was ON: a commit then
+      returns OK only after the replica's ACK (AFTER_SYNC), so the
+      replica, and the holder that it became, has every acknowledged
+      write;
+    - that sample is at most SAMPLE_WINDOW older than the newest write
+      of the binary log, so it covers the time of the errant tail;
+    - SAMPLE_WINDOW is shorter than the semi-synchronous timeout in
+      force at the sample: a commit is acknowledged with no ACK (the
+      fallback) only after that timeout passed, so no fallback fits in
+      the window.
+
+    The record in etcd that the promotion of the holder trusted
+    (keel#271) is that same sample: this proof adds no limit to the one
+    the gate names. Otherwise the node stays diverged and alerted"""
+    own = _ask(runner, OWN_QUESTION)
+    server_id = (own or "").split("\t")[0].strip()
+    if not server_id.isdigit():
+        return None
+    try:
+        servers = {server for _, server in dbgtid.parse(",".join(errant))}
+    except ValueError:
+        return None
+    if servers != {int(server_id)}:
+        return None
+    sample = dbposition.last_sample(root)
+    if sample is None or sample["alone"]:
+        return None
+    timeout = sample.get("timeout_ms")
+    if not isinstance(timeout, int) or SAMPLE_WINDOW * 1000 >= timeout:
+        return None
+    newest = _newest_binlog_write(root)
+    if newest is None or newest - sample["at"] > SAMPLE_WINDOW:
+        return None
+    return (f"the last sample, {max(0.0, newest - sample['at']):.1f} s"
+            " before the newest write of the binary log, had a replica and"
+            " semi-synchronous commits")
+
+
+def _newest_binlog_write(root: str) -> float | None:
+    directory = os.path.join(root, "var/lib/mysql")
+    try:
+        names = [one for one in os.listdir(directory)
+                 if one.startswith(mariadb.BINLOG + ".")
+                 and one.rpartition(".")[2].isdigit()]
+        return max(os.path.getmtime(os.path.join(directory, one))
+                   for one in names) if names else None
+    except OSError:
+        return None
+
+
 def _diverged(root: str, state: DatabaseState, holder: str,
-              errant: list[str], found: Followed) -> None:
+              errant: list[str], found: Followed,
+              kept: str | None = None) -> None:
     first = not os.path.exists(os.path.join(root, DIVERGED))
     _write(root, DIVERGED, json.dumps({
         "errant": errant, "holder": holder,
@@ -985,7 +1173,8 @@ def _diverged(root: str, state: DatabaseState, holder: str,
         alerting.alert(root, lambda line: found.say(line), DIVERGED_TITLE,
                        DIVERGED_TEXT.format(
                            host=os.uname().nodename, vip=state.pair.vip,
-                           holder=holder, errant=described, backups=BACKUPS),
+                           holder=holder, errant=described, backups=BACKUPS,
+                           dump=kept or f"/{BACKUPS}"),
                        CHECK)
 
 
