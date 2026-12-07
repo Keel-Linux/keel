@@ -280,7 +280,7 @@ def _refusal(state: PatroniState) -> str:
         return (f"Debian's cluster {conf.PG_VERSION}/main holds databases:"
                 " keel does not stop it for Patroni. Move its data first"
                 " (decision 0101, work item 5), or set its start.conf to"
-                " disabled yourself")
+                " disabled and stop pg_receivewal@17-main yourself")
     return ""
 
 
@@ -292,6 +292,12 @@ def _main_cluster(state: PatroniState) -> list:
         Attempt(("pg_ctlcluster", conf.PG_VERSION, "main", "stop"),
                 "stop Debian's cluster 17/main: Patroni's server takes its"
                 " port", "it was not running"),
+        # the image's WAL archive of 17/main goes on after its cluster
+        # stops, and then streams from Patroni's server on the same port
+        Attempt(("systemctl", "stop", f"pg_receivewal@{conf.PG_VERSION}"
+                 "-main.service"),
+                "stop the WAL archive of Debian's cluster 17/main",
+                "it was not running"),
         WriteFile(MAIN_START, "disabled\n", 0o644, "postgres",
                   f"write /{MAIN_START}: the cluster stays off, its data"
                   " stays"),

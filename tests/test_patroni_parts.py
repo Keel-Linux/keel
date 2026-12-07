@@ -909,3 +909,21 @@ class TestTheJoinOfTheSecondCopy(unittest.TestCase):
         self.assertEqual(len(said), 1)
         self.assertIn("one voter per centre", said[0])
         self.assertNotIn("observer", said[0])
+
+
+class TestDebiansWalArchiveOfMain(unittest.TestCase):
+    """The keel-postgresql image runs pg_receivewal@17-main, which goes on
+    after its cluster stops and then streams from Patroni's server on the
+    same port (real test of 2026-12-07)"""
+
+    def test_the_main_off_steps_stop_its_wal_archive(self):
+        state = mock.Mock(main_start="auto\n")
+        found = [one.argv for one in dbpatroni._main_cluster(state)
+                 if hasattr(one, "argv")]
+        self.assertIn(("systemctl", "stop", "pg_receivewal@17-main.service"),
+                      found)
+
+    def test_the_refusal_names_the_wal_archive_too(self):
+        state = mock.Mock(installed=True, problem="", main_start="auto\n",
+                          main_databases=dbpatroni.EMPTY_CLUSTER + 1)
+        self.assertIn("pg_receivewal@17-main", dbpatroni._refusal(state))
