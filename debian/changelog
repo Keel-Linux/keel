@@ -31,6 +31,13 @@ keel (0.23.129) unstable; urgency=medium
     Debian unit does not); each copy binds the VIP before it carries it;
     a copy whose Patroni does not answer gives up the VIP when another
     copy leads; the commit alert needs two runs in a row.
+  * apply plans only what differs (the directories, the tmpfiles and
+    watchdog files, softdog), and refuses to stop Debian's cluster
+    17/main while it holds a database beyond the three of initdb.
+  * Not done yet: Patroni's REST API (port 8008) has no allowlist and no
+    authentication, so a mesh peer can change its configuration; and
+    keel's firewall (0097) is not opened for 8008, 5432 and 2378
+    between the copies.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
 

@@ -267,6 +267,23 @@ class TestPlan(unittest.TestCase):
         actions = self.actions(self.observe(container=False))
         self.assertIn(("modprobe", "softdog"),
                       [one.argv for one in actions if isinstance(one, Run)])
+        self.touch(dbpatroni.SOFTDOG_LOAD, dbpatroni.SOFTDOG_TEXT)
+        self.touch(dbpatroni.WATCHDOG_RULE, dbpatroni.WATCHDOG_TEXT)
+        os.makedirs(os.path.join(self.root, dbpatroni.SOFTDOG_LOADED))
+        actions = self.actions(self.observe(container=False))
+        self.assertFalse(any(
+            (isinstance(one, Run) and "softdog" in one.argv) or
+            (isinstance(one, WriteFile) and one.path in (
+                dbpatroni.SOFTDOG_LOAD, dbpatroni.WATCHDOG_RULE))
+            for one in actions))
+
+    def test_a_main_cluster_with_databases_is_not_stopped(self):
+        self.touch(dbpatroni.MAIN_START, "auto\n")
+        for oid in ("1", "4", "5", "16384"):
+            os.makedirs(os.path.join(self.root, dbpatroni.MAIN_BASE, oid))
+        actions = self.actions(self.observe())
+        self.assertIsInstance(actions[0], Refuse)
+        self.assertIn("holds databases", actions[0].summary)
 
     def test_a_second_apply_changes_nothing_and_a_change_reloads(self):
         first = self.observe()
@@ -278,7 +295,13 @@ class TestPlan(unittest.TestCase):
                    "patroni@main.service")
         self.touch(dbpatroni.MAIN_START, "disabled\n")
         self.touch(dbpatroni.DROP_IN, dbpatroni.DROP_IN_TEXT)
-        actions = self.actions(self.observe())
+        self.touch(dbpatroni.TMPFILES, dbpatroni.TMPFILES_TEXT)
+        self.touch("proc/sys/net/ipv6/ip_nonlocal_bind", "1\n")
+        for path in (dbpatroni.STATE_DIR, patroniconf.ROLE_DIR):
+            os.makedirs(os.path.join(self.root, path), exist_ok=True)
+        steps = dbpatroni.plan_patroni(self.observe())
+        self.assertEqual(steps[0].changes, 0, steps[0].actions)
+        actions = list(steps[0].actions)
         self.assertTrue(isinstance(actions[-1], Note))
         self.assertFalse(any(isinstance(one, Run) and one.argv[1:] == (
             "daemon-reload",) for one in actions))

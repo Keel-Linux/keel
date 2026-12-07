@@ -13,7 +13,8 @@ runs for it. Patroni does them. What keel does, each apply:
 - refuses while a secret of the spec cannot be read, or the client
   certificate of Patroni for etcd is missing;
 - stops Debian's own cluster `17/main` and sets it to `disabled`, since
-  Patroni's server takes the same port. Its data stays;
+  Patroni's server takes the same port, but only while it holds no
+  database beyond the three of initdb; else it refuses. Its data stays;
 - with a VIP, sets net.ipv6.ip_nonlocal_bind, so each copy's server
   binds the VIP before it carries it (as on a keel pair);
 - writes a drop-in for `patroni@.service`: Restart=always, after wg0.
@@ -34,7 +35,7 @@ Nothing here runs a command: it reads files, and keel.system.effects acts.
 
 import os
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from keel.spec.errors import SpecError
 from keel.spec.secretstore import resolve_secret
@@ -59,6 +60,11 @@ DROP_IN_TEXT = ("# Written by keel (decision 0101)\n[Unit]\n"
                 "Wants=network-online.target\n\n[Service]\n"
                 "Restart=always\nRestartSec=5s\n")
 STATE_DIR = "var/lib/keel/database"
+SOFTDOG_LOADED = "sys/module/softdog"
+MAIN_BASE = f"var/lib/postgresql/{conf.PG_VERSION}/main/base"
+# template0, template1 and postgres: a cluster that initdb made and
+# nobody used
+EMPTY_CLUSTER = 3
 SOFTDOG_TEXT = "# Written by keel (decision 0101): Patroni's watchdog\nsoftdog\n"
 WATCHDOG_TEXT = ('# Written by keel (decision 0101): Patroni arms the'
                  ' watchdog as postgres\nKERNEL=="watchdog", OWNER="postgres",'
@@ -82,6 +88,11 @@ class PatroniState:
     enabled: bool
     cert_present: bool
     nonlocal_bind: str | None = None
+    # the paths of PRESENT_PATHS that exist, and the text of WATCHED
+    present: frozenset = frozenset()
+    files: dict = field(default_factory=dict)
+    # the databases in Debian's cluster 17/main, by their directories
+    main_databases: int = 0
     replication_password: str | None = None
     etcd_password: str | None = None
     problem: str = ""
@@ -112,6 +123,13 @@ def _read(root: str, path: str) -> str | None:
         return None
 
 
+def _count(root: str, path: str) -> int:
+    try:
+        return len(os.listdir(os.path.join(root, path)))
+    except OSError:
+        return 0
+
+
 def observe_patroni(root: str, doc: dict,
                     container: bool | None = None) -> PatroniState | None:
     patroni = patroni_spec(doc)
@@ -138,6 +156,11 @@ def observe_patroni(root: str, doc: dict,
         current=_read(root, conf.config_path(scope)),
         drop_in=_read(root, DROP_IN),
         nonlocal_bind=_read(root, dbpostgres.NONLOCAL_BIND_LIVE),
+        present=frozenset(path for path in (STATE_DIR, conf.ROLE_DIR,
+                                            SOFTDOG_LOADED) if exists(path)),
+        files={path: _read(root, path)
+               for path in (TMPFILES, SOFTDOG_LOAD, WATCHDOG_RULE)},
+        main_databases=_count(root, MAIN_BASE),
         main_start=_read(root, MAIN_START),
         enabled=exists("etc/systemd/system/multi-user.target.wants/"
                        f"patroni@{scope}.service"),
@@ -157,24 +180,20 @@ def plan_patroni(state: PatroniState | None) -> list[Step]:
     text = conf.render(state.patroni, str(state.replication_password),
                        str(state.etcd_password), state.container,
                        list(state.listen))
-    actions: list = [
-        MakeDir(STATE_DIR, 0o700, None, f"make /{STATE_DIR}"),
-        WriteFile(TMPFILES, TMPFILES_TEXT, 0o644, None,
-                  f"write /{TMPFILES}"),
-        MakeDir(conf.ROLE_DIR, 0o750, "postgres",
-                f"make /{conf.ROLE_DIR} for Patroni's callback"),
-    ]
+    have = state.present
+    actions: list = []
+    if STATE_DIR not in have:
+        actions.append(MakeDir(STATE_DIR, 0o700, None, f"make /{STATE_DIR}"))
+    if state.files.get(TMPFILES) != TMPFILES_TEXT:
+        actions.append(WriteFile(TMPFILES, TMPFILES_TEXT, 0o644, None,
+                                 f"write /{TMPFILES}"))
+    if conf.ROLE_DIR not in have:
+        actions.append(MakeDir(conf.ROLE_DIR, 0o750, "postgres",
+                               f"make /{conf.ROLE_DIR} for Patroni's"
+                               " callback"))
     actions += _main_cluster(state)
     if not state.container:
-        actions += [
-            WriteFile(SOFTDOG_LOAD, SOFTDOG_TEXT, 0o644, None,
-                      f"write /{SOFTDOG_LOAD}"),
-            WriteFile(WATCHDOG_RULE, WATCHDOG_TEXT, 0o644, None,
-                      f"write /{WATCHDOG_RULE}"),
-            Run(("modprobe", "softdog"), "load softdog for Patroni"),
-            Run(("udevadm", "trigger", "--subsystem-match=watchdog"),
-                "give /dev/watchdog to postgres"),
-        ]
+        actions += _watchdog(state)
     if state.patroni.get("vip") and \
             (state.nonlocal_bind or "").strip() != "1":
         actions += [
@@ -206,6 +225,23 @@ def plan_patroni(state: PatroniState | None) -> list[Step]:
     return [Step(FIELD, tuple(actions))]
 
 
+def _watchdog(state: PatroniState) -> list:
+    """softdog and /dev/watchdog for postgres, on a VM; only what differs"""
+    actions: list = []
+    for path, text in ((SOFTDOG_LOAD, SOFTDOG_TEXT),
+                       (WATCHDOG_RULE, WATCHDOG_TEXT)):
+        if state.files.get(path) != text:
+            actions.append(WriteFile(path, text, 0o644, None,
+                                     f"write /{path}"))
+    if SOFTDOG_LOADED not in state.present:
+        actions += [
+            Run(("modprobe", "softdog"), "load softdog for Patroni"),
+            Run(("udevadm", "trigger", "--subsystem-match=watchdog"),
+                "give /dev/watchdog to postgres"),
+        ]
+    return actions
+
+
 def _refusal(state: PatroniState) -> str:
     if not state.installed:
         return ("Patroni is not installed: apt-get install patroni"
@@ -213,6 +249,12 @@ def _refusal(state: PatroniState) -> str:
                 " patroni, and Patroni then has no etcd store)")
     if state.problem:
         return state.problem
+    if (state.main_start or "").strip() not in ("", "disabled") and \
+            state.main_databases > EMPTY_CLUSTER:
+        return (f"Debian's cluster {conf.PG_VERSION}/main holds databases:"
+                " keel does not stop it for Patroni. Move its data first"
+                " (decision 0101, work item 5), or set its start.conf to"
+                " disabled yourself")
     if not state.cert_present:
         scope = str(state.patroni["scope"])
         return (f"Patroni's client certificate for etcd is missing:"
