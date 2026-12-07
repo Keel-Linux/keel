@@ -15,30 +15,87 @@ on:
   push:
     branches: [main]
 jobs:
-  tests:
+  # The unit tests run as 3 shards (tests/shard.py puts every test file
+  # in exactly one), each with 4 pytest-xdist workers: one job of all
+  # the tests ran past its 30 minutes (keel#352, keel PR 398). Each
+  # shard keeps its coverage data; the job "tests" (the required check
+  # "tests / tests") combines them and keeps the gate at 95 percent
+  # (a shard alone is under it: its gate is 0).
+  # gnupg and gpgv are what the channel tests sign and verify with.
+  # Named rather than assumed: without them those tests skip, and a
+  # skipped suite would pass the coverage gate on code nothing ran.
+  # wireguard-tools is the real wg and wg-quick the overlay tests hand
+  # keel's key and file to (tests/wgtools.py); in CI they fail rather
+  # than skip without it. debhelper generates the units' maintainer
+  # scripts that tests/test_firewall_check.py reads (decision 0097: an
+  # upgrade neither stops nor starts keel's firewall units), and
+  # nftables gives the ruleset tests their nft -c and their loads in a
+  # namespace of their own.
+  unit:
     runs-on: keel-host
-    uses: keel-linux/.github/.github/workflows/test-python.yml@main
-    with:
-      threshold: 95
-      package: keel
-      # Four pytest-xdist workers. The tests job was one
-      # process of 18 minutes and set the wall time of every pull
-      # request. Four workers is what the VM can give without
-      # starving the container jobs. Coverage is measured in every
-      # worker, and the gate stays 95 percent.
-      workers: "4"
-      # gnupg and gpgv are what the channel tests sign and verify
-      # with. Named rather than assumed: without them those tests
-      # skip, and a skipped suite would pass the coverage gate on
-      # code nothing ran. wireguard-tools is the real wg and wg-quick
-      # the overlay tests hand keel's key and file to (tests/wgtools.py);
-      # in CI they fail rather than skip without it.
-      # debhelper generates the units' maintainer scripts that
-      # tests/test_firewall_check.py reads (decision 0097: an upgrade
-      # neither stops nor starts keel's firewall units), and nftables
-      # gives the ruleset tests their nft -c and their loads in a
-      # namespace of their own
-      apt-packages: bats shellcheck gnupg gpgv wireguard-tools debhelper nftables
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Python in a virtual environment (the system python3 of the runner host)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Install test tools
+        run: |
+          keel-need-packages bats shellcheck gnupg gpgv wireguard-tools debhelper nftables
+          python -m pip install --quiet pytest coverage pyyaml pytest-xdist pytest-cov
+          python -m pip install --quiet -e . || echo "::warning::pip install -e . failed, running from the checkout with PYTHONPATH=."
+      - name: Run the tests of the shard under coverage
+        run: |
+          # shellcheck disable=SC2046  # one path per test file
+          COVERAGE_FILE="coverage-shard$SHARD.data" PYTHONPATH=. \
+            python -m pytest -q -n 4 --cov=keel --cov-branch --cov-report= --cov-fail-under=0 \
+            $(python3 tests/shard.py "$SHARD" 3)
+      - uses: https://code.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: coverage-shard-${{ matrix.shard }}
+          path: coverage-shard${{ matrix.shard }}.data
+          if-no-files-found: error
+  tests:
+    needs: unit
+    runs-on: keel-host
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Python in a virtual environment (the system python3 of the runner host)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet coverage
+      - uses: https://code.forgejo.org/forgejo/download-artifact@v4
+        with:
+          pattern: coverage-shard-*
+          merge-multiple: true
+      - name: Combine the shards and enforce the threshold
+        run: |
+          set -o pipefail
+          python -m coverage combine coverage-shard1.data coverage-shard2.data coverage-shard3.data
+          status=0
+          python -m coverage report --show-missing --fail-under=95 | tee coverage.txt || status=$?
+          {
+            echo "## Coverage (threshold 95 percent, 3 shards)"
+            echo '```'
+            tail -n 15 coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: https://code.forgejo.org/forgejo/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report
+          path: coverage.txt
+          if-no-files-found: ignore
   # The jobs with a container start in the order of this file, 5 at a
   # time. The long ones come first (mesh, postgres), so that the last
   # job does not start after 8 minutes.

@@ -1,3 +1,12 @@
+keel (0.23.144) unstable; urgency=medium
+
+  * keel#352: the unit tests run in CI as 3 shards (tests/shard.py),
+    each with its coverage data; the job "tests" combines them and keeps
+    the gate at 95 percent. pyproject.toml sets relative_files for
+    coverage, so the data of the shards combine. No change to keel.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 17:30:00 +0000
+
 keel (0.23.138) unstable; urgency=medium
 
   * keel#389: a node that keel-init made in a cloud mode has no monitor
