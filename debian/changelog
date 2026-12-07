@@ -1,4 +1,4 @@
-keel (0.23.141) unstable; urgency=medium
+keel (0.23.148) unstable; urgency=medium
 
   * Decision 0101, item 3: the Patroni path for a PostgreSQL database,
     selected per database by database.server.replication.manager:
@@ -46,6 +46,18 @@ keel (0.23.141) unstable; urgency=medium
     between the copies.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
+
+keel (0.23.142) unstable; urgency=medium
+
+  * The Monit check of keel's firewall table runs `keel firewall check`
+    through systemd-run (a transient unit, root with every capability).
+    Debian's monit.service keeps only CAP_DAC_READ_SEARCH, CAP_NET_RAW and
+    CAP_SYS_PTRACE, so under Monit `nft -c` failed with "Operation not
+    permitted" and Monit restarted keel-firewall.service on a node whose
+    table was right. Seen in the real test of keel#389 (0.23.138), which
+    made the checks of a pair node live.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 16:00:00 +0000
 
 keel (0.23.138) unstable; urgency=medium
 
