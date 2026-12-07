@@ -17,6 +17,7 @@ from unittest import mock
 from test_inspect_database import MARIADB_REPLICA_STATUS
 from vip_helpers import KEYS, VIP, Pair, address
 
+from keel import exits
 from keel.mesh import vippromote
 from keel.system import dbfollow, dbpair, dbposition, dbreadonly, dbsecret
 from keel.system import dbtls, dbwatch
@@ -456,6 +457,63 @@ class TestThePrimary(FollowTestCase):
         self.assertIsNone(found.problem, found.lines)
         read.assert_not_called()
 
+    def test_a_read_only_holder_that_lacks_the_other_s_writes_stays_so(self):
+        """keel#287: the other member held the VIP and took writes; this
+        node, an old primary that replicates from nobody and has not
+        rejoined, took the VIP back. It lacks what the other member
+        logged, so it stays read only: it is not made writable after
+        the wait for a replica"""
+        self.pair_nodes()
+        turns = int(dbfollow.REPLICA_WAIT / dbfollow.REPLICA_POLL) + 1
+        server = Server(read_only="ON", clients=(0,) * turns,
+                        binlog_state="0-1-10", binlog_pos="0-1-10",
+                        holder_state="0-1-10,0-2-40")
+        record = dbposition.Record("0-1-10,0-2-38", False,
+                                   self.all[1].own_key())
+        with mock.patch.object(dbposition, "with_etcd", return_value=True), \
+                mock.patch.object(dbposition, "read_record",
+                                  return_value=record), \
+                mock.patch("keel.monitor.alerting.alert",
+                           return_value=True):
+            found = self.follow(0, server)
+        self.assertNotIn("SET GLOBAL read_only = OFF;\n", server.sent)
+        self.assertIsNotNone(found.problem, found.lines)
+        self.assertIn("30", found.problem)
+
+    def test_a_read_only_holder_whose_own_record_is_alone_takes_writes(self):
+        """keel#360 after a fallback: the record is this node's own (it
+        committed alone, then took its claim back) and the other member
+        does not answer. Its own record proves nothing is missing here,
+        so the take-back is not stopped"""
+        self.pair_nodes()
+        turns = int(dbfollow.REPLICA_WAIT / dbfollow.REPLICA_POLL) + 1
+        server = Server(read_only="ON", clients=(0,) * turns,
+                        binlog_state="0-1-25", binlog_pos="0-1-25",
+                        holder_down=True)
+        record = dbposition.Record("0-1-24", True, self.all[0].own_key())
+        with mock.patch.object(dbposition, "with_etcd", return_value=True), \
+                mock.patch.object(dbposition, "read_record",
+                                  return_value=record):
+            found = self.follow(0, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertIn("SET GLOBAL read_only = OFF;\n", server.sent)
+
+    def test_a_read_only_holder_that_lacks_nothing_takes_writes(self):
+        """The record of the other member, and this node holds all of
+        it: writable after the wait, as before keel#287"""
+        self.pair_nodes()
+        turns = int(dbfollow.REPLICA_WAIT / dbfollow.REPLICA_POLL) + 1
+        server = Server(read_only="ON", clients=(0,) * turns,
+                        binlog_state="0-1-10,0-2-40", binlog_pos="0-2-40")
+        record = dbposition.Record("0-1-10,0-2-38", False,
+                                   self.all[1].own_key())
+        with mock.patch.object(dbposition, "with_etcd", return_value=True), \
+                mock.patch.object(dbposition, "read_record",
+                                  return_value=record):
+            found = self.follow(0, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertIn("SET GLOBAL read_only = OFF;\n", server.sent)
+
     def test_the_operator_s_act_takes_the_lagging_replica_to_writes(self):
         self.pair_nodes()
         server = Server(replicating_from=address(1), read_only="ON",
@@ -514,6 +572,90 @@ class TestThePrimary(FollowTestCase):
                             " 'root'@'localhost'" in one
                             for one in server.sent))
         self.assertFalse(os.path.exists(record))
+
+
+class TestThePromoteOfAnOldPrimary(FollowTestCase):
+    """keel#287: `keel vip promote` on an old primary that has not
+    rejoined the holder refuses while it lacks the holder's writes"""
+
+    def refusal(self, index: int, server: Server, gone: bool = False):
+        here = self.all[index]
+        with mock.patch("keel.inspect.constants.ROOT_DEFAULT", here.root), \
+                mock.patch("keel.inspect.collect.paths.ROOT_DEFAULT",
+                           here.root), \
+                mock.patch("keel.system.dbstate.paths.ROOT_DEFAULT",
+                           here.root), \
+                mock.patch("keel.inspect.collect.subprocess.run", server), \
+                mock.patch("keel.system.dbready.ready", return_value=""), \
+                mock.patch("keel.system.dbready.enabled",
+                           return_value="enabled"), \
+                mock.patch("keel.system.dbseed.subprocess.run", server):
+            return dbfollow.promote_refusal(here, here.node.document(), gone,
+                                            runner=server)
+
+    def test_an_old_primary_that_lacks_the_holder_s_writes_is_refused(self):
+        self.pair_nodes(claim=1)
+        server = Server(read_only="ON", binlog_state="0-1-10",
+                        binlog_pos="0-1-10", holder_state="0-1-10,0-2-40")
+        refusal = self.refusal(0, server)
+        self.assertIsNotNone(refusal)
+        self.assertIn("lacks 30 transaction(s)", refusal)
+        self.assertIn("keel#287", refusal)
+
+    def test_the_refusal_stops_keel_vip_promote(self):
+        self.pair_nodes(claim=1)
+        said: list[str] = []
+        with mock.patch.object(dbfollow, "promote_refusal",
+                               return_value="lacks writes (keel#287)"):
+            code = vippromote.promote(self.all[0], False, said.append)
+        self.assertEqual(code, exits.MESH_REFUSED)
+        self.assertIn("lacks writes (keel#287)", said)
+
+    def test_an_old_primary_that_holds_everything_is_not_refused(self):
+        self.pair_nodes(claim=1)
+        server = Server(read_only="ON", binlog_state="0-1-10,0-2-40",
+                        binlog_pos="0-2-40", holder_state="0-1-10,0-2-40")
+        self.assertIsNone(self.refusal(0, server))
+
+    def test_a_replica_that_streams_is_not_refused(self):
+        """A planned promote of a healthy replica: the release and the
+        drain give it what is in flight"""
+        self.pair_nodes(claim=1)
+        server = Server(replicating_from=address(1), read_only="ON",
+                        binlog_state="0-1-10", slave_pos="0-2-39",
+                        holder_state="0-1-10,0-2-40")
+        self.assertIsNone(self.refusal(0, server))
+
+    def test_old_primary_gone_and_the_accepted_loss_are_not_refused(self):
+        self.pair_nodes(claim=1)
+        server = Server(read_only="ON", binlog_state="0-1-10",
+                        holder_state="0-1-10,0-2-40")
+        self.assertIsNone(self.refusal(0, server, gone=True))
+        with dbposition.accepting(self.all[0].root):
+            self.assertIsNone(self.refusal(0, server))
+
+    def test_with_the_holder_down_the_record_of_the_other_decides(self):
+        self.pair_nodes(claim=1)
+        server = Server(read_only="ON", binlog_state="0-1-10",
+                        holder_down=True)
+        record = dbposition.Record("0-1-10,0-2-38", False,
+                                   self.all[1].own_key())
+        with mock.patch.object(dbposition, "with_etcd", return_value=True), \
+                mock.patch.object(dbposition, "read_record",
+                                  return_value=record):
+            refusal = self.refusal(0, server)
+        self.assertIn("lacks 28 transaction(s)", refusal or "")
+        own = dbposition.Record("0-1-10,0-2-38", False,
+                                self.all[0].own_key())
+        with mock.patch.object(dbposition, "with_etcd", return_value=True), \
+                mock.patch.object(dbposition, "read_record",
+                                  return_value=own):
+            self.assertIsNone(self.refusal(0, server))
+
+    def test_a_writable_holder_is_not_refused(self):
+        self.pair_nodes(claim=0)
+        server = Server(read_only="OFF", holder_state="0-1-10,0-2-40")
+        self.assertIsNone(self.refusal(0, server))
 
 
 class TestTheReplica(FollowTestCase):

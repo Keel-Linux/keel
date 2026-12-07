@@ -450,8 +450,9 @@ def _follow_proof(root: str, spec: str, confirmed: bool, found: Followed,
     elif role == PRIMARY:
         if not _primary(root, state, found, runner, sleep,
                         lambda: _proven(root, doc, output, 0, sleep),
-                        lambda: _lags(root, spec, state, found, runner,
-                                      ahead)):
+                        lambda replicating=True: _lags(
+                            root, spec, state, found, runner, ahead,
+                            own_record_passes=not replicating)):
             _unproven(root, state, found, runner)
             return
     elif role == REPLICA:
@@ -645,11 +646,15 @@ def _read_only(root: str, state: DatabaseState, found: Followed,
 
 def _primary(root: str, state: DatabaseState, found: Followed,
              runner, sleep=time.sleep, proven=lambda: True,
-             lags=lambda: False) -> bool:
+             lags=lambda replicating=True: False) -> bool:
     """The holder: writable, replicating from nobody. False when the VIP
-    was no longer proven after the wait for the replica"""
+    was no longer proven after the wait for the replica. A read-only
+    server that replicates from nobody is checked too (keel#287): an old
+    primary that took the VIP back before it rejoined lacks what the
+    other member logged in between"""
     replicating = bool(state.status.lines())
-    if replicating and lags():
+    read_only = state.reading.read_only.value is True
+    if (replicating or read_only) and lags(replicating):
         return True
     def may_write() -> str | None:
         """keel#384: the doubt of keel#195 or the loss of the claim can
@@ -679,7 +684,7 @@ def _primary(root: str, state: DatabaseState, found: Followed,
             return True
         found.say("drained and promoted: this node replicates from nobody"
                   " and takes writes")
-    elif state.reading.read_only.value is True:
+    elif read_only:
         if not _replica_back(runner, sleep):
             found.say(NO_REPLICA.format(wait=REPLICA_WAIT))
         why = may_write()
@@ -770,13 +775,20 @@ def _recorded_role(root: str) -> str | None:
 
 
 def _lags(root: str, spec: str, state: DatabaseState, found: Followed,
-          runner, ahead: RecordAhead | None = None) -> bool:
+          runner, ahead: RecordAhead | None = None,
+          own_record_passes: bool = False) -> bool:
     """Whether this replica, which holds the VIP, lacks what the old
     primary logged (keel#271). It then stays a read-only replica, and
     each follow gives the same answer until it caught up or the operator
     accepted the loss. Without etcd there is no automatic failover: the
-    VIP moved by the operator's own promote, and there is no record"""
+    VIP moved by the operator's own promote, and there is no record.
+
+    `own_record_passes`: a read-only holder that replicates from nobody
+    (keel#287). A record that this node wrote names only writes it holds
+    (the take-back of keel#360, also after it committed alone); a record
+    of the other member is checked as for a replica"""
     vip = state.pair.vip
+    here = None
     if ahead is None or ahead.vip != vip:
         here = _here(root, spec)
         if not dbposition.with_etcd(here):
@@ -790,6 +802,17 @@ def _lags(root: str, spec: str, state: DatabaseState, found: Followed,
     own = ",".join(part for part in own.strip().split("\t") + [
         fields.get("Gtid_IO_Pos", "")] if part)
     recorded = ahead.result()
+    if own_record_passes and recorded is not None and \
+            recorded is not dbposition.UNREADABLE:
+        from keel.mesh.vipnode import VipError
+        here = here or _here(root, spec)
+        try:
+            own_key = here.own_key()
+        except (VipError, NodeError, OSError):
+            own_key = None
+        if own_key is not None and recorded.holder == own_key:
+            dbposition.forget(root)
+            return False
 
     def old_primary() -> str | None:
         host = fields.get("Master_Host") or state.pair.peer_address
@@ -807,6 +830,79 @@ def _lags(root: str, spec: str, state: DatabaseState, found: Followed,
     found.fail(why)
     dbposition.refused(root, vip, why, found.say)
     return True
+
+
+BEHIND_PROMOTE = (
+    "this node lacks {count} transaction(s) that the holder logged: it"
+    " applied up to {own}, and the holder logged {theirs}. It replicates"
+    " from nobody, so it has not rejoined the holder; it would take the"
+    " VIP without those writes and split the data (keel#287). Let it"
+    " rejoin first (keel database follow, then `keel database status`),"
+    " or take the loss with `keel database promote --accept-lost-writes`"
+)
+
+
+def promote_refusal(here, doc: dict, gone: bool,
+                    runner=None) -> str | None:
+    """Why `keel vip promote` may not take the VIP to this MariaDB node,
+    or None (keel#287, the twin of dbpgfollow.promote_refusal): a
+    read-only server that replicates from nobody, an old primary that
+    has not rejoined the holder, and lacks what the holder logged. The
+    holder is asked over the overlay as at the rejoin; with no answer,
+    its record in etcd. A replica that streams is not refused: the
+    holder's release and the drain give it the rest (keel#271 checks
+    the record). `gone` is --old-primary-gone; --accept-lost-writes is
+    dbposition's mark. A server that cannot be read is not refused"""
+    root = here.root
+    server = declared_server(doc)
+    if str(server.get("engine") or "") != "mariadb" or gone or \
+            dbposition.accepted(root):
+        return None
+    runner = runner or subprocess.run
+    try:
+        state = observe_database(root, doc)
+    except (OSError, ValueError):
+        return None
+    if state is None or state.down or state.pair is None or \
+            state.reading.read_only.value is not True or \
+            state.status.lines():
+        return None
+    own = _ask(runner, APPLIED_QUESTION)
+    if own is None:
+        return None
+    own = ",".join(part for part in own.strip().split("\t") if part)
+    port = int(server.get("port") or DEFAULT_PORTS["mariadb"])
+    answer = _holder_gtid(root, state.pair.peer_address, port, state,
+                          runner) if state.pair.peer_address else None
+    theirs = answer.strip().partition("\t")[0] if answer else None
+    if not theirs:
+        theirs = _recorded_other(here, state)
+    if not theirs:
+        return None
+    try:
+        missing = dbgtid.behind(theirs, own)
+    except ValueError:
+        return None
+    if not missing:
+        return None
+    return BEHIND_PROMOTE.format(count=sum(missing.values()), own=own,
+                                 theirs=theirs)
+
+
+def _recorded_other(here, state: DatabaseState) -> str | None:
+    """The position in the record of the other member, when the holder
+    does not answer; None for no record, an unreadable one or this
+    node's own"""
+    try:
+        if not dbposition.with_etcd(here):
+            return None
+        record = dbposition.read_record(here, state.pair.vip)
+    except Exception:  # noqa: BLE001 - etcd's errors: no record to use
+        return None
+    if record is None or record is dbposition.UNREADABLE or \
+            record.holder == state.pair.own_key:
+        return None
+    return record.position
 
 
 def _replica_back(runner, sleep) -> bool:
