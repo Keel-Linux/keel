@@ -14,6 +14,9 @@ runs for it. Patroni does them. What keel does, each apply:
   certificate of Patroni for etcd is missing;
 - stops Debian's own cluster `17/main` and sets it to `disabled`, since
   Patroni's server takes the same port. Its data stays;
+- writes a drop-in for `patroni@.service`: Restart=always, after wg0.
+  Debian's unit does not restart Patroni, and Patroni exits when no etcd
+  member answers at its start;
 - writes /etc/patroni/<scope>.yml (keel.system.patroniconf), 0600, owned
   by postgres, and starts `patroni@<scope>`, or reloads it when the file
   changed. Patroni takes a change of `bootstrap.dcs` only when it makes
@@ -44,6 +47,14 @@ MAIN_START = f"etc/postgresql/{conf.PG_VERSION}/main/start.conf"
 SOFTDOG_LOAD = "etc/modules-load.d/keel-softdog.conf"
 WATCHDOG_RULE = "etc/udev/rules.d/61-keel-watchdog.rules"
 TMPFILES = "etc/tmpfiles.d/keel-patroni.conf"
+DROP_IN = "etc/systemd/system/patroni@.service.d/keel.conf"
+# Debian's unit has Restart=no, and Patroni exits when no etcd member
+# answers at its start: in the real test a copy that booted before its
+# tunnel stayed down for good
+DROP_IN_TEXT = ("# Written by keel (decision 0101)\n[Unit]\n"
+                "After=wg-quick@wg0.service network-online.target\n"
+                "Wants=network-online.target\n\n[Service]\n"
+                "Restart=always\nRestartSec=5s\n")
 STATE_DIR = "var/lib/keel/database"
 SOFTDOG_TEXT = "# Written by keel (decision 0101): Patroni's watchdog\nsoftdog\n"
 WATCHDOG_TEXT = ('# Written by keel (decision 0101): Patroni arms the'
@@ -63,6 +74,7 @@ class PatroniState:
     installed: bool
     container: bool
     current: str | None
+    drop_in: str | None
     main_start: str | None
     enabled: bool
     cert_present: bool
@@ -120,6 +132,7 @@ def observe_patroni(root: str, doc: dict,
         installed=exists(PATRONI_BIN) and exists(ETCD_MODULE),
         container=in_container() if container is None else container,
         current=_read(root, conf.config_path(scope)),
+        drop_in=_read(root, DROP_IN),
         main_start=_read(root, MAIN_START),
         enabled=exists("etc/systemd/system/multi-user.target.wants/"
                        f"patroni@{scope}.service"),
@@ -156,6 +169,12 @@ def plan_patroni(state: PatroniState | None) -> list[Step]:
             Run(("modprobe", "softdog"), "load softdog for Patroni"),
             Run(("udevadm", "trigger", "--subsystem-match=watchdog"),
                 "give /dev/watchdog to postgres"),
+        ]
+    if state.drop_in != DROP_IN_TEXT:
+        actions += [
+            WriteFile(DROP_IN, DROP_IN_TEXT, 0o644, None,
+                      f"write /{DROP_IN}: Patroni restarts after a failure"),
+            Run(("systemctl", "daemon-reload"), "reload systemd's units"),
         ]
     changed = state.current != text
     if changed:

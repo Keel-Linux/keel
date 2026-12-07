@@ -251,6 +251,7 @@ class TestPlan(unittest.TestCase):
                        "patroni@main.service"),
                       [one.argv for one in actions if isinstance(one, Run)])
         self.assertFalse(any("softdog" in str(one) for one in actions))
+        self.assertIn(dbpatroni.DROP_IN, [one.path for one in written])
 
     def test_on_a_vm_softdog_is_loaded(self):
         actions = self.actions(self.observe(container=False))
@@ -266,8 +267,11 @@ class TestPlan(unittest.TestCase):
         self.touch("etc/systemd/system/multi-user.target.wants/"
                    "patroni@main.service")
         self.touch(dbpatroni.MAIN_START, "disabled\n")
+        self.touch(dbpatroni.DROP_IN, dbpatroni.DROP_IN_TEXT)
         actions = self.actions(self.observe())
         self.assertTrue(isinstance(actions[-1], Note))
+        self.assertFalse(any(isinstance(one, Run) and one.argv[1:] == (
+            "daemon-reload",) for one in actions))
         self.touch(conf.path, "old")
         actions = self.actions(self.observe())
         self.assertEqual(actions[-1].argv,
