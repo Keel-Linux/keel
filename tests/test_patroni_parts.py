@@ -9,8 +9,15 @@ import tempfile
 import unittest
 
 import yaml
+from test_manifest_firewall import FirewallCase
 
-from keel.mesh import observer
+from keel.manifest.catalog import Catalog
+from keel.manifest.constants import APPLIANCE
+from keel.manifest.firewall import Patroni, render
+from keel.manifest.resolve import resolve
+from keel.mesh import observer, vipnet
+from keel.system import firewall as fw
+from keel.system.listeners import belongs
 from keel.spec import validate_patroni as vp
 from keel.system import patroniconf, patronirole
 from tests.test_patroni import A1, A2, B1, VIP, doc_with, patroni_mapping
@@ -151,6 +158,82 @@ class TestRestAllowlist(unittest.TestCase):
         before = copy.deepcopy(patroni)
         patroniconf.render(patroni, "rep", "etc", True, [A1])
         self.assertEqual(patroni, before)
+
+
+ADVANCED = {"installer": "enabled", "wireguard": "enabled",
+            "etcd": "enabled", "crowdsec": "enabled"}
+WG = {"address": f"{A1}/64", "interface": "wg0", "listen_port": 51820}
+COPIES = f"{{ {A1}, {A2}, {B1} }}"
+
+
+class TestFirewallBetweenCopies(FirewallCase):
+    """Issue 391, item 4 (decision 0097): 8008, 5432 and 2378 open
+    between the copies only. A blocked 8008 stops Patroni's election
+    with no alert"""
+
+    def ruleset(self, patroni):
+        catalog = Catalog(self.root)
+        resolved, errors = resolve(catalog, catalog.read(APPLIANCE, "core"))
+        self.assertEqual(errors, [])
+        return render(resolved, ADVANCED, WG, patroni=patroni)
+
+    def test_patroni_of_a_spec(self):
+        found = fw.patroni_of(node("a2", "enabled"))
+        self.assertEqual(found, Patroni((A1, A2, B1), (), True))
+        self.assertEqual(fw.patroni_of(node("a1", "disabled")).gateway,
+                         False)
+        self.assertIsNone(fw.patroni_of({}))
+
+    def test_the_copies_reach_5432_and_8008_on_wg0_only(self):
+        text = self.ruleset(Patroni((A1, A2, B1), (), False)).text
+        self.assertIn(f'iifname "wg0" ip6 saddr {COPIES} tcp dport'
+                      " { 5432, 8008 } accept", text)
+        self.assertNotIn("2378", text)
+
+    def test_the_voter_opens_its_gateway_to_the_copies_only(self):
+        text = self.ruleset(Patroni((A1, A2, B1), (), True)).text
+        self.assertIn(f'iifname "wg0" ip6 saddr {COPIES} tcp dport 2378'
+                      " accept", text)
+
+    def test_nft_accepts_each_ruleset(self):
+        for patroni in (Patroni((A1, A2, B1), (), False),
+                        Patroni((A1, A2, B1), ("fd71:9::/64",
+                                               "192.0.2.0/24"), True)):
+            self.assertNftAccepts(self.ruleset(patroni).text)
+
+    def test_the_clients_reach_5432(self):
+        found = self.ruleset(Patroni((A1, A2, B1),
+                                     ("fd71:9::/64", "192.0.2.0/24"), False))
+        self.assertIn("ip6 saddr fd71:9::/64 tcp dport 5432 accept",
+                      found.text)
+        self.assertIn("ip saddr 192.0.2.0/24 tcp dport 5432 accept",
+                      found.text)
+
+    def test_the_ports_count_as_opened_for_rule_b(self):
+        ruleset = self.ruleset(Patroni((A1, A2, B1), (), True))
+        opened = fw.opened_ports(ruleset, node("a2", "enabled"))
+        for port in (5432, 8008, 2378):
+            self.assertIn((port, "tcp"), opened)
+
+    def test_no_patroni_no_rule(self):
+        self.assertNotIn("8008", self.ruleset(None).text)
+
+    def test_patroni_and_its_server_belong_to_the_manifests(self):
+        units = fw.units_of(node("a1"), frozenset({"postgresql.service"}))
+        self.assertTrue(belongs("patroni@main.service", units))
+        self.assertFalse(belongs("patroni@main.service",
+                                 fw.units_of({}, frozenset())))
+
+    def test_the_leader_never_speaks_from_the_vip(self):
+        """The VIP is a deprecated address (preferred_lft 0), which the
+        kernel does not choose as a source: the copies' addresses alone
+        are in the sets"""
+        said = []
+        vipnet.carry("wg0", VIP, lambda argv: said.append(argv))
+        self.assertIn("preferred_lft", said[0])
+        self.assertEqual(said[0][said[0].index("preferred_lft") + 1], "0")
+        self.assertNotIn(VIP, self.ruleset(
+            Patroni((A1, A2, B1), (), True)).text)
 
 
 if __name__ == "__main__":
