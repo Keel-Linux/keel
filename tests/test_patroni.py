@@ -390,15 +390,20 @@ class TestRole(unittest.TestCase):
         check = lambda cluster, now: patronirole.alert_commit(  # noqa
             self.root, patroni, cluster, self.alert, now)
         self.assertEqual(check(both, 0), patronirole.OK)
+        check(fallback, 90)
         check(fallback, 100)
         check(fallback, 200)
         check(fallback, 100 + patronirole.REPEAT_S + 1)
+        check(both, 4990)
         check(both, 5000)
         check(both, 6000)
         self.assertEqual(len(self.alerts), 3, self.alerts)
         self.assertIn("one centre only", self.alerts[0])
         self.assertIn("other centre again", self.alerts[2])
-        check({"members": [member("a1", "leader", A1)]}, 7000)
+        stopped = {"members": [member("a1", "leader", A1)]}
+        check(stopped, 7000)
+        self.assertEqual(len(self.alerts), 3, "one run is not enough")
+        check(stopped, 7030)
         self.assertIn("writes stop", self.alerts[-1])
 
     def test_only_the_leader_alerts(self):
