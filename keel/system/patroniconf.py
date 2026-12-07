@@ -33,9 +33,12 @@ file of `patroni@<scope>.service` (Debian's unit reads
 - **pg_hba**: the replication user from each copy and from ::1. The
   line from ::1 is required: without it Patroni cannot read the timeline
   of a replica and does not elect (the real test of 0101);
-- **the watchdog**: on a VM Patroni arms /dev/watchdog (softdog); in a
-  container it stays off, because the kernel is the host's and a softdog
-  there resets the whole host (0101, "Form A").
+- **the watchdog**: on a VM Patroni arms /dev/watchdog (softdog) in
+  mode `automatic`: a copy whose watchdog cannot be armed still leads,
+  and Patroni logs it. `required` is not used until a real test on a VM
+  shows the device works. In a container it stays off, because the
+  kernel is the host's and a softdog there resets the whole host (0101,
+  "Form A").
 """
 
 import ipaddress
@@ -211,7 +214,7 @@ def render(patroni: dict, replication_password: str, etcd_password: str,
         },
         "tags": {"failover_priority": priority(patroni, name)},
         "watchdog": ({"mode": "off"} if container else
-                     {"mode": "required", "device": "/dev/watchdog",
+                     {"mode": "automatic", "device": "/dev/watchdog",
                       "safety_margin": 5}),
     }
     return ("# Written by keel from the spec (handbook decision 0101);"

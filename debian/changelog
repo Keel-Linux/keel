@@ -22,6 +22,10 @@ keel (0.23.129) unstable; urgency=medium
     etcd refuses a gateway request with a client certificate that has a
     common name, so only a password user (keel-patroni-<scope>) acts
     through it.
+  * Not made by keel yet, and made by hand in the real test: the etcd
+    user keel-patroni-<scope> and its role, Patroni's client certificate
+    without a common name, and the etcd voter set of the 2-centre layout
+    (one voter per centre). The watchdog runs in mode automatic.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
 

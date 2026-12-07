@@ -203,7 +203,7 @@ class TestConf(unittest.TestCase):
     def test_the_watchdog_is_off_in_a_container_and_required_on_a_vm(self):
         self.assertEqual(self.render()["watchdog"], {"mode": "off"})
         self.assertEqual(self.render(container=False)["watchdog"]["mode"],
-                         "required")
+                         "automatic")
 
     def test_the_names_outside_the_primary_centre(self):
         self.assertEqual(patroniconf.other_centre_names(patroni_mapping()),
