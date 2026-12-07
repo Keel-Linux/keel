@@ -180,7 +180,8 @@ def render(resolved: Resolved, states: dict, wireguard: dict | None,
            patroni: Patroni | None = None) -> Ruleset:
     """`patroni` the database that Patroni elects, None when there is
     none: its copies reach 5432 and 8008 on the WireGuard interface, the
-    etcd voter's gateway (2378) too, and its clients reach 5432. `states` are the spec's overlays, `wireguard` its
+    etcd voter's gateway (2378) too, and its clients reach 5432.
+    `states` are the spec's overlays, `wireguard` its
     network.overlay.wireguard, None when it declares none, and `bridges`
     the machine's bridge interfaces, whose guests get their leases and
     names from the host (BRIDGE_SERVICES). `state` is enforce or report,

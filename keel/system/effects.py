@@ -23,6 +23,7 @@ from keel.system.actions import (
     Attempt,
     Change,
     EnsureDatabaseTls,
+    EnsurePatroniCert,
     FollowVip,
     GenerateKey,
     InstallRuleset,
@@ -190,6 +191,8 @@ class Effects:
                     return dbreadonly.promote(self.tree.root, action)
             if isinstance(action, EnsureDatabaseTls):
                 return self.database_tls(action)
+            if isinstance(action, EnsurePatroniCert):
+                return self.patroni_cert(action)
             if isinstance(action, FollowVip):
                 from keel.system import dbfollow
                 return dbfollow.followed(self.tree.root, action.spec,
@@ -225,6 +228,40 @@ class Effects:
             return str(e)
         if said:
             print(f"database.server.tls: {said}", file=sys.stderr)
+        else:
+            self.ran = ("kept: the certificate is not due for renewal, and"
+                        " no file changed")
+        return None
+
+    def patroni_cert(self, action: EnsurePatroniCert) -> str | None:
+        """keel.system.patronicert.ensure, with this node on the members'
+        channel; None when nothing was due"""
+        import sys
+        from datetime import datetime, timezone
+        from keel.mesh import etcd
+        from keel.mesh.etcdclient import EtcdError
+        from keel.mesh.etcdstate import StateError
+        from keel.mesh.node import Node, NodeError
+        from keel.spec.errors import SpecError
+        from keel.spec.secretstore import resolve_secret
+        from keel.system import patronicert
+        from keel.system.dbpatroni import patroni_spec
+        node = Node(self.tree.root, action.spec)
+        member = etcd.Etcd(node, lambda: datetime.now(timezone.utc),
+                           lambda line: print(line, file=sys.stderr))
+        try:
+            patroni = patroni_spec(node.document()) or {}
+            password = resolve_secret((patroni.get("etcd") or {}).get(
+                "secret"))
+            said = patronicert.ensure(
+                self.tree.root, patroni, password, member.clock(),
+                lambda *args: patronicert.asked(member, *args))
+        except (StateError, EtcdError, NodeError, SpecError, ValueError,
+                KeyError, TypeError) as e:
+            return str(e)
+        if said:
+            print(f"database.server.replication.patroni: {said}",
+                  file=sys.stderr)
         else:
             self.ran = ("kept: the certificate is not due for renewal, and"
                         " no file changed")

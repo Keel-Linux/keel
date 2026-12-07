@@ -72,8 +72,11 @@ REST_PORT = 8008
 PG_PORT = 5432
 PG_VERSION = "17"
 BIN_DIR = f"/usr/lib/postgresql/{PG_VERSION}/bin"
-ETCD_CA = "/etc/etcd/keel/ca.crt"
 CLIENT_DIR = "etc/keel/patroni"
+# the mesh's root, written beside Patroni's client certificate
+# (keel.system.patronicert): a copy that is no etcd member has no
+# /etc/etcd/keel, and postgres reads this one
+ETCD_CA = f"/{CLIENT_DIR}/ca.crt"
 # run by Patroni as postgres: it only writes the new role to ROLE_DIR;
 # keel-patroni-role.path then runs keel database patroni-role as root
 CALLBACK = "/usr/lib/keel/patroni-callback"

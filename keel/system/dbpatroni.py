@@ -42,7 +42,16 @@ from keel.spec.secretstore import resolve_secret
 from keel.spec.validate_patroni import PATRONI, manager
 from keel.system import dbpostgres
 from keel.system import patroniconf as conf
-from keel.system.actions import Attempt, MakeDir, Note, Refuse, Run, Step, WriteFile
+from keel.system.actions import (
+    Attempt,
+    EnsurePatroniCert,
+    MakeDir,
+    Note,
+    Refuse,
+    Run,
+    Step,
+    WriteFile,
+)
 
 FIELD = "database.server.replication.patroni"
 PATRONI_BIN = "usr/bin/patroni"
@@ -96,6 +105,9 @@ class PatroniState:
     replication_password: str | None = None
     etcd_password: str | None = None
     problem: str = ""
+    # the certificate is due for renewal, or was asked with another
+    # password (keel.system.patronicert)
+    cert_due: bool = False
 
 
 def patroni_spec(doc: dict) -> dict | None:
@@ -148,6 +160,16 @@ def observe_patroni(root: str, doc: dict,
             found[name] = resolve_secret(ref)
         except (SpecError, KeyError, TypeError, AttributeError) as e:
             problem = f"a secret cannot be read: {e}"
+    cert_due = False
+    if not problem and found.get("etcd_password"):
+        from datetime import datetime, timezone
+        from keel.system import patronicert
+        try:
+            cert_due = patronicert.due(root, patroni,
+                                       str(found["etcd_password"]),
+                                       datetime.now(timezone.utc))
+        except (KeyError, TypeError, StopIteration):
+            cert_due = True
     return PatroniState(
         patroni=patroni,
         listen=tuple(str(one) for one in server.get("listen") or ()),
@@ -166,10 +188,11 @@ def observe_patroni(root: str, doc: dict,
                        f"patroni@{scope}.service"),
         cert_present=exists(conf.client_cert(scope).lstrip("/"))
         and exists(conf.client_key(scope).lstrip("/")),
-        problem=problem, **found)
+        problem=problem, cert_due=cert_due, **found)
 
 
-def plan_patroni(state: PatroniState | None) -> list[Step]:
+def plan_patroni(state: PatroniState | None,
+                 spec: str | None = None) -> list[Step]:
     if state is None:
         return []
     refusal = _refusal(state)
@@ -191,6 +214,9 @@ def plan_patroni(state: PatroniState | None) -> list[Step]:
         actions.append(MakeDir(conf.ROLE_DIR, 0o750, "postgres",
                                f"make /{conf.ROLE_DIR} for Patroni's"
                                " callback"))
+    if not state.cert_present or state.cert_due:
+        # before the file that names it: Patroni starts with it
+        actions.append(EnsurePatroniCert(scope, spec))
     actions += _main_cluster(state)
     if not state.container:
         actions += _watchdog(state)
@@ -255,11 +281,6 @@ def _refusal(state: PatroniState) -> str:
                 " keel does not stop it for Patroni. Move its data first"
                 " (decision 0101, work item 5), or set its start.conf to"
                 " disabled yourself")
-    if not state.cert_present:
-        scope = str(state.patroni["scope"])
-        return (f"Patroni's client certificate for etcd is missing:"
-                f" {conf.client_cert(scope)} and {conf.client_key(scope)},"
-                " signed by the mesh's root, with no common name")
     return ""
 
 

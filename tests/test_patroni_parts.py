@@ -5,8 +5,12 @@ between the copies, Patroni's etcd user and client certificate, and the
 switchover through Patroni's API (decision 0101)"""
 
 import copy
+import os
+import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 import yaml
 from test_manifest_firewall import FirewallCase
@@ -15,11 +19,16 @@ from keel.manifest.catalog import Catalog
 from keel.manifest.constants import APPLIANCE
 from keel.manifest.firewall import Patroni, render
 from keel.manifest.resolve import resolve
-from keel.mesh import observer, vipnet
+from keel.mesh import etcdauth, etcdpki, etcdserve, etcdstate, observer, vipnet
+from keel.mesh import etcdclient
+from keel.mesh.etcdclient import Client, Tls
+from keel.mesh.etcdserve import Refusal
+from keel.mesh.etcdstate import StateError
 from keel.system import firewall as fw
 from keel.system.listeners import belongs
 from keel.spec import validate_patroni as vp
-from keel.system import patroniconf, patronirole
+from keel.system import dbpatroni, patronicert, patroniconf, patronirole
+from keel.system.actions import EnsurePatroniCert, Refuse
 from tests.test_patroni import A1, A2, B1, VIP, doc_with, patroni_mapping
 
 C1 = "fd71:8::83"
@@ -238,3 +247,291 @@ class TestFirewallBetweenCopies(FirewallCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---- issue 391, item 2: Patroni's etcd user and client certificate ----
+
+MESH = "ab" * 16
+HOLDER = "fd71:8::1"
+
+
+class FakeEtcd:
+    """The calls of etcdauth.converge and of the Patroni user, kept"""
+
+    def __init__(self):
+        self.users_ = {"root": {"root"}}
+        self.roles_ = {"root": set()}
+        self.passwords = {}
+
+    def roles(self):
+        return list(self.roles_)
+
+    def role_add(self, role):
+        self.roles_[role] = set()
+
+    def role_delete(self, role):
+        del self.roles_[role]
+
+    def permissions(self, role):
+        return set(self.roles_[role])
+
+    def permit(self, role, kind, key):
+        self.roles_[role].add((kind, key, etcdclient.range_end(key)))
+
+    def unpermit(self, role, key):
+        self.roles_[role] = {one for one in self.roles_[role]
+                             if one[1] != key}
+
+    def users(self):
+        return list(self.users_)
+
+    def user_add(self, user):
+        self.users_[user] = set()
+
+    def user_roles(self, user):
+        return list(self.users_[user])
+
+    def grant_role(self, user, role):
+        self.users_[user].add(role)
+
+    def revoke_role(self, user, role):
+        self.users_[user].discard(role)
+
+    def user_add_password(self, user, password):
+        self.users_[user] = set()
+        self.passwords[user] = password
+
+    def user_passwd(self, user, password):
+        self.passwords[user] = password
+
+
+def subject_of(certificate: str) -> str:
+    return subprocess.run(["openssl", "x509", "-noout", "-subject",
+                           "-nameopt", "RFC2253"], input=certificate,
+                          capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+class TestPatroniEtcdUser(unittest.TestCase):
+    def test_the_role_holds_only_its_cluster_s_prefix(self):
+        want = etcdauth.wanted(MESH, (A2, B1), {}, (), {"main": (A1, A2, B1)})
+        self.assertEqual(want.roles["keel-patroni-main"],
+                         frozenset({("readwrite", "/keel-patroni/main/")}))
+        self.assertEqual(want.users["keel-patroni-main"],
+                         frozenset({"keel-patroni-main"}))
+        self.assertIn("keel-patroni-main", want.secret_users)
+
+    def test_converge_keeps_the_role_and_never_adds_the_user_without_a_password(
+            self):
+        etcd = FakeEtcd()
+        want = etcdauth.wanted(MESH, (A2,), {}, (), {"main": (A1, A2, B1)})
+        etcdauth.converge(etcd, want)
+        self.assertNotIn("keel-patroni-main", etcd.users_)
+        self.assertIn("keel-patroni-main", etcd.roles_)
+        etcdauth.patroni_user(etcd, "main", "s3cret")
+        etcdauth.converge(etcd, want)
+        self.assertEqual(etcd.users_["keel-patroni-main"],
+                         {"keel-patroni-main"})
+        self.assertEqual(etcd.passwords["keel-patroni-main"], "s3cret")
+        # the next tend keeps it: the role comes from the holder's record
+        etcdauth.converge(etcd, want)
+        self.assertIn("keel-patroni-main", etcd.roles_)
+
+    def test_a_known_user_gets_the_new_password(self):
+        etcd = FakeEtcd()
+        etcdauth.patroni_user(etcd, "main", "one")
+        etcdauth.patroni_user(etcd, "main", "two")
+        self.assertEqual(etcd.passwords["keel-patroni-main"], "two")
+
+    def test_the_password_goes_on_standard_input_only(self):
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append((argv, kwargs.get("input")))
+            return subprocess.CompletedProcess(argv, 0, "{}", "")
+        client = Client(("https://[::1]:2379",), Tls("ca", "c", "k"),
+                        run=run)
+        client.user_add_password("keel-patroni-main", "s3cret")
+        client.user_passwd("keel-patroni-main", "s3cret")
+        for argv, stdin in calls:
+            self.assertFalse(any("s3cret" in one for one in argv), argv)
+            self.assertEqual(stdin, "s3cret\n")
+            self.assertIn("--interactive=false", argv)
+
+    def test_a_password_with_white_space_is_refused(self):
+        for bad in ("", "two words", "tab\there"):
+            with self.assertRaises(StateError):
+                etcdauth.patroni_user(FakeEtcd(), "main", bad)
+
+    def test_the_first_request_binds_the_scope_to_its_copies(self):
+        with tempfile.TemporaryDirectory() as root:
+            etcdauth.keep_patroni(root, "main", A1, (A1, A2, B1))
+            etcdauth.keep_patroni(root, "main", B1, (B1, A2, A1))
+            self.assertEqual(etcdauth.patroni_scopes(root),
+                             {"main": (A1, A2, B1)})
+            with self.assertRaises(StateError):
+                etcdauth.keep_patroni(root, "main", A1, (A1, A2, OUTSIDE))
+            with self.assertRaises(StateError):
+                etcdauth.keep_patroni(root, "other", OUTSIDE, (A1, A2, B1))
+            with self.assertRaises(StateError):
+                etcdauth.keep_patroni(root, "Bad!", A1, (A1, A2, B1))
+
+
+class TestPatroniCertificate(unittest.TestCase):
+    def setUp(self):
+        self.holder = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", self.holder])
+        etcdstate.make_root(self.holder, MESH, HOLDER)
+        self.node = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", self.node])
+
+    def sign(self, csr, address, scope):
+        return etcdstate.patroni_grant(self.holder, csr, address, scope)
+
+    def test_the_certificate_has_no_common_name(self):
+        """etcd's gateway refuses a client certificate with a CN"""
+        key = os.path.join(self.node, "k")
+        with open(key, "w") as fob:
+            fob.write(etcdpki.new_key())
+        grant = self.sign(etcdpki.request(key), A1, "main")
+        subject = subject_of(grant.certificate)
+        self.assertNotIn("CN=", subject)
+        self.assertIn("O=keel-patroni-main", subject)
+        self.assertEqual(etcdpki.addresses(grant.certificate), (A1,))
+        self.assertTrue(etcdpki.verified(grant.certificate, [], grant.root))
+        kinds = [one[3] for one in etcdstate.issued(self.holder)[A1]]
+        self.assertEqual(kinds, [etcdstate.PATRONI_LEAF])
+
+    def test_only_the_holder_signs(self):
+        key = os.path.join(self.node, "k")
+        with open(key, "w") as fob:
+            fob.write(etcdpki.new_key())
+        with self.assertRaises(StateError):
+            etcdstate.patroni_grant(self.node, etcdpki.request(key), A1,
+                                    "main")
+
+    def ensure(self, password="s3cret", now=None):
+        return patronicert.ensure(
+            self.node, mapping("a1"), password,
+            now or datetime.now(timezone.utc),
+            lambda csr, address, copies, scope, pw: self.sign(
+                csr, address, scope), owner=lambda *paths: None)
+
+    def test_ensure_writes_the_files_patroni_reads(self):
+        said = self.ensure()
+        self.assertIn("main", said)
+        for one in (patroniconf.client_cert("main"),
+                    patroniconf.client_key("main"), patroniconf.ETCD_CA):
+            self.assertTrue(os.path.exists(self.node + one), one)
+        self.assertEqual(oct(os.stat(self.node + patroniconf.client_key(
+            "main")).st_mode & 0o777), "0o600")
+        self.assertFalse(patronicert.due(self.node, mapping("a1"), "s3cret",
+                                         datetime.now(timezone.utc)))
+        self.assertIsNone(self.ensure())
+
+    def test_a_new_password_or_a_near_end_makes_it_due(self):
+        self.ensure()
+        now = datetime.now(timezone.utc)
+        self.assertTrue(patronicert.due(self.node, mapping("a1"), "other",
+                                        now))
+        self.assertTrue(patronicert.due(self.node, mapping("a1"), "s3cret",
+                                        now + timedelta(days=25)))
+        self.assertNotIn("s3cret", open(self.node + "/" + patronicert.sent_path(
+            "main")).read())
+
+    def test_a_grant_for_another_key_is_refused(self):
+        other = os.path.join(self.node, "other")
+        with open(other, "w") as fob:
+            fob.write(etcdpki.new_key())
+        with self.assertRaises(StateError):
+            patronicert.ensure(
+                self.node, mapping("a1"), "s3cret",
+                datetime.now(timezone.utc),
+                lambda *args: self.sign(etcdpki.request(other), A1, "main"),
+                owner=lambda *paths: None)
+
+    def test_patroni_reads_the_root_beside_its_certificate(self):
+        conf = rendered()["etcd3"]
+        self.assertEqual(conf["cacert"], f"/{patroniconf.CLIENT_DIR}/ca.crt")
+
+
+class TestPatroniPlanAsksTheCertificate(unittest.TestCase):
+    def test_a_missing_certificate_is_asked_not_refused(self):
+        if True:
+            base = dbpatroni.PatroniState(
+                patroni=mapping("a1"), listen=(A1,), installed=True,
+                container=True, current=None, drop_in=None, main_start=None,
+                enabled=False, cert_present=False,
+                replication_password="r", etcd_password="e")
+            steps = dbpatroni.plan_patroni(base, "/spec.yaml")
+            actions = steps[0].actions
+            self.assertFalse(any(isinstance(one, Refuse) for one in actions))
+            asked = [one for one in actions
+                     if isinstance(one, EnsurePatroniCert)]
+            self.assertEqual(asked, [EnsurePatroniCert("main", "/spec.yaml")])
+            # before the file of Patroni, which names the certificate
+            self.assertLess(actions.index(asked[0]), next(
+                index for index, one in enumerate(actions)
+                if "patroni/main.yml" in getattr(one, "path", "")))
+
+
+class TestTheHolderSignsForACopy(unittest.TestCase):
+    KEY = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+    OTHER = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM="
+
+    def message(self, **body):
+        found = {"csr": None, "scope": "main", "copies": [A1, A2, B1],
+                 "password": "s3cret"}
+        found.update(body)
+        return mock.Mock(body=found, sender=self.KEY)
+
+    def issued(self, message, key=None):
+        with mock.patch.object(etcdserve, "claimed",
+                               return_value=self.KEY), \
+                mock.patch.object(etcdserve.etcdmsg, "csr",
+                                  return_value="CSR"), \
+                mock.patch.object(etcdserve, "patroni_signed",
+                                  return_value=mock.sentinel.grant) as sign, \
+                mock.patch.object(etcdserve.etcdmsg, "grant_data",
+                                  return_value={}):
+            return etcdserve.patroni_issued(mock.Mock(), message, A1,
+                                            key or self.KEY), sign
+
+    def test_the_copy_itself_asks(self):
+        with self.assertRaises(Refusal) as found:
+            self.issued(self.message(), key=self.OTHER)
+        self.assertEqual(found.exception.status, 403)
+
+    def test_a_request_without_a_password_is_malformed(self):
+        with self.assertRaises(Refusal) as found:
+            self.issued(self.message(password=None))
+        self.assertEqual(found.exception.status, 400)
+
+    def test_a_good_request_is_signed(self):
+        answer, sign = self.issued(self.message())
+        self.assertEqual(answer.status, 200)
+        sign.assert_called_once()
+        self.assertEqual(sign.call_args.args[4:],
+                         ("main", (A1, A2, B1), "s3cret"))
+
+    def test_the_holder_sets_the_password_then_signs(self):
+        holder = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", holder])
+        etcdstate.make_root(holder, MESH, HOLDER)
+        etcd = FakeEtcd()
+        said = []
+        member = mock.Mock(root=holder, admin=lambda: etcd,
+                           err=said.append)
+        key = os.path.join(holder, "k")
+        with open(key, "w") as fob:
+            fob.write(etcdpki.new_key())
+        with mock.patch.object(etcdstate, "cluster", return_value=object()), \
+                mock.patch.object(etcdauth, "reconcile", return_value=[]):
+            grant = etcdserve.patroni_signed(
+                member, etcdpki.request(key), A1, self.KEY, "main",
+                (A1, A2, B1), "s3cret")
+        self.assertEqual(etcd.passwords["keel-patroni-main"], "s3cret")
+        self.assertEqual(etcdpki.subject(grant.certificate), "")
+        self.assertFalse(any("s3cret" in line for line in said), said)
+        self.assertEqual(etcdauth.patroni_scopes(holder),
+                         {"main": (A1, A2, B1)})
