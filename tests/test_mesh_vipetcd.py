@@ -1670,3 +1670,78 @@ class TestTheOperatorIsTold(WithEtcd):
         code, said = self.promote(1, gone=True)
         self.assertEqual(code, exits.OK, said)
         self.assertIn(1, self.holds())
+
+
+class TestAReplicaBehindOnFiles(WithEtcd):
+    """keel#383: on the end of the holder's lease, a replica whose files
+    are behind (keel.system.filesync_lag) while the holder's syncthing is
+    connected does not claim for FILE_DEFER s: the holder lost its lease,
+    not its node, and takes its VIP back (keel#360). With the holder not
+    connected, it claims as before"""
+
+    def setUp(self):
+        super().setUp()
+        self.cut: set[int] = set()
+        self.controllers = [self.cuttable(i) for i in range(3)]
+
+    def cuttable(self, index: int) -> vipetcd.Controller:
+        def client():
+            if index in self.cut:
+                raise vipetcd.EtcdError("context deadline exceeded")
+            return self.kv
+        return vipetcd.Controller(
+            vipetcd.Ops(self.all[index]), client,
+            threading.Event(), self.said[index].append, self.monotonic,
+            lambda at, iface, raw: self.announced.append((at, raw)))
+
+    def lagging(self, connected: bool):
+        return mock.patch("keel.system.filesync_lag.lag", return_value={
+            "behind": True, "connected": connected, "age": 1.0})
+
+    def cut_holder(self, seconds: float) -> None:
+        self.promote(0)
+        self.run_for(5)
+        self.cut.add(0)
+        self.run_for(seconds)
+        self.cut.clear()
+
+    def test_behind_with_the_holder_connected_waits_and_it_takes_back(self):
+        with self.lagging(True):
+            self.cut_holder(45)
+            self.assertFalse(self.carried(1), self.text(1))
+            self.assertIn("files are behind", self.text(1))
+            self.assertEqual(self.text(1).count("files are behind"), 1)
+            for _ in range(60):
+                self.sleep(1.0)
+                self.turn()
+                if self.carried(0):
+                    break
+        self.assertTrue(self.carried(0), self.text(0))
+        self.assertFalse(self.carried(1))
+        self.assertEqual(self.both, [])
+
+    def test_behind_too_long_claims_after_the_wait(self):
+        # the fake clock: a shorter wait, the same order
+        with self.lagging(True), \
+                mock.patch.object(vipetcd, "FILE_DEFER", 5.0):
+            self.cut_holder(35)
+        self.assertTrue(self.carried(1), self.text(1))
+        self.assertIn("still behind", self.text(1))
+
+    def test_behind_with_the_holder_unreachable_claims_at_once(self):
+        with self.lagging(False):
+            self.cut_holder(30)
+        self.assertTrue(self.carried(1), self.text(1))
+        self.assertNotIn("files are behind", self.text(1))
+
+    def test_a_root_half_with_no_lag_claims_as_before(self):
+        with mock.patch.object(vipetcd.Ops, "lag",
+                               side_effect=AttributeError("old")):
+            self.cut_holder(30)
+        self.assertTrue(self.carried(1), self.text(1))
+
+    def test_the_root_half_answers_only_for_its_own_vip(self):
+        with self.assertRaises(vipetcd.VipError):
+            vipetcd.Ops(self.all[1]).lag("fd00:6b65:1::ffff:999")
+        with self.lagging(True):
+            self.assertTrue(vipetcd.Ops(self.all[1]).lag(VIP)["behind"])

@@ -18,6 +18,7 @@ from collections.abc import Callable
 from keel.manifest.facts import gather
 from keel.system import filesync_api as api
 from keel.system import filesync_io as io
+from keel.system import filesync_lag
 from keel.system.filesync import OVERLAY, _mode, effective_paths
 
 NEED_RUNS = 3
@@ -81,8 +82,10 @@ def watch_counts(root: str, doc: dict, out: Callable[[str], None],
             " gives no answer on the loopback")
         return
     before = _load(root)
-    members, need_runs = problems(found, io.folder_state(root),
+    state = io.folder_state(root)
+    members, need_runs = problems(found, state,
                                   before.get("need_runs") or {})
+    _lag(root, state, need_runs, found)
     alerted = set(before.get("alerted") or ())
     keys = set(members)
     host = os.uname().nodename
@@ -98,6 +101,25 @@ def watch_counts(root: str, doc: dict, out: Callable[[str], None],
                         "filesync-counts", "recovery")
     _save(root, {"alerted": sorted(keys) if taken else sorted(alerted),
                  "need_runs": need_runs})
+
+
+def _lag(root: str, state: str, need_runs: dict[str, int],
+         found: dict[str, dict] | None = None) -> None:
+    """The replica's file lag for the VIP controller (keel#383): behind
+    once a folder needed files in NEED_RUNS runs in a row and still pulls
+    (not idle). An idle folder that needs files waits for files that no
+    device can give (their data was lost): no wait can close that"""
+    if state == io.PRIMARY:
+        filesync_lag.clear(root)
+        return
+    if state != io.REPLICA:
+        return
+    pulling = {path: one for path, one in need_runs.items()
+               if found is None or (found.get(path) or {}).get("state")
+               != "idle"}
+    runs = max(pulling.values(), default=0)
+    filesync_lag.record(root, runs >= NEED_RUNS, api.peer_connected(
+        root, io.read(root, io.PEER_FILE)), runs)
 
 
 def _load(root: str) -> dict:

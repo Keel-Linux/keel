@@ -398,6 +398,24 @@ class TestTheUnit(Pair):
         self.assertTrue(vipbridge.unit_name("/r").startswith(
             "keel-vip-control-"))
         self.assertNotEqual(vipbridge.fresh_name(), vipbridge.fresh_name())
+
+    def test_the_hold_stops_before_the_controller(self):
+        # keel#383, D1: at a shutdown the controller stopped before the
+        # hold of the files ended, so the VIP went early. The order is on
+        # the transient unit: a unit file that names keel-vip-control
+        # makes systemd load an object of that name, and systemd-run then
+        # refuses to start it ("already loaded or has a fragment file")
+        run = Recorder()
+        vipbridge.start_unit("@keel-vip-ab", run, lambda argv: "")
+        self.assertIn("--property=Before=keel-file-hold.service",
+                      run.calls[-1])
+        debian = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "debian")
+        for name in os.listdir(debian):
+            if name.endswith((".service", ".path", ".timer", ".socket")):
+                with self.subTest(unit=name), \
+                        open(os.path.join(debian, name)) as fob:
+                    self.assertNotIn("keel-vip-control", fob.read())
         self.assertEqual(vipbridge.address_of("@x"), "\0x")
         self.assertEqual(vipbridge.address_of("/x"), "/x")
         self.assertIsNotNone(vipnode.boottime())

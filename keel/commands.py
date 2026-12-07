@@ -771,6 +771,27 @@ def database_watch(args) -> int:
     return dbwatch.main(args)
 
 
+def database_hold_files(args) -> int:
+    import sys
+    from keel import system
+    from keel.mesh.node import Node, NodeError
+    from keel.system import filehold
+    root = getattr(args, "root", ROOT_DEFAULT)
+    refusal = system.needs_root(root, "database hold-files")
+    if refusal:
+        error(refusal)
+        return exits.APPLY_NEEDS_ROOT
+    try:
+        doc = Node(root, args.spec).document()
+    except (NodeError, ValueError) as e:
+        print(f"keel database hold-files: no spec, nothing to hold ({e})",
+              file=sys.stderr)
+        return exits.OK
+    limit = args.limit if args.limit is not None else filehold.HOLD_LIMIT
+    return filehold.hold_files(root, doc, lambda line: print(
+        line, file=sys.stderr), always=args.always, limit=limit)
+
+
 def database_dump(args) -> int:
     from keel import system
     from keel.system import dbdump

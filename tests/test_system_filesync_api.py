@@ -111,9 +111,10 @@ class TestTheFolders(unittest.TestCase):
 
     def test_a_primary_sends_and_a_replica_receives_with_versions(self):
         primary = filesync_api.folder_body(CONTENT, "primary", DEVICE, PEER)
-        self.assertEqual(primary["type"], "sendonly")
+        # keel#383: a primary takes the files an old primary sends back
+        self.assertEqual(primary["type"], "sendreceive")
         self.assertFalse(primary["paused"])
-        self.assertEqual(primary["versioning"]["type"], "")
+        self.assertEqual(primary["versioning"]["type"], "simple")
         self.assertEqual(len(primary["devices"]), 2)
         replica = filesync_api.folder_body(CONTENT, "replica", DEVICE, None)
         self.assertEqual(replica["type"], "receiveonly")

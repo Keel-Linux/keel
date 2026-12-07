@@ -66,7 +66,8 @@ def filesync_fields(declared: dict, root: str, live: bool) -> list[FieldDiff]:
     return fields + ([render] if render else [])
 
 
-DIRECTION = {filesync_io.PRIMARY: filesync.SEND,
+DIRECTION = {filesync_io.PRIMARY: filesync.SEND_RECEIVE,
+             filesync_io.RETURNING: filesync.SEND_RECEIVE,
              filesync_io.REPLICA: filesync.RECEIVE,
              filesync_io.PAUSED: filesync_io.PAUSED}
 PAUSED_NOTE = ("the folder is paused: this node is in doubt or its role is"

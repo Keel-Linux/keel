@@ -44,9 +44,10 @@ other member as a `secret` is (keel.mesh.vipserve), and kept in
 The flip is one operation with the database role's: keel.system.dbfollow
 calls follow_flip next to the /var/lib/keel/role write, which then says
 `replicates=database,files` (keel.system.dbpair). A proven primary's
-folders send only, a replica's receive only, and a node in doubt or not
-proven pauses its folders, so a cut primary sends no file the other
-site did not write. Every flip first writes the direction of the folders
+folders send and receive, a replica's receive only, and a node in doubt
+or not proven pauses its folders, so a cut primary sends no file the
+other site did not write. An old primary that joins as the replica
+sends its files back first (keel.system.filesync_return, keel#383). Every flip first writes the direction of the folders
 to /var/lib/keel/filesync/state (paused, primary or replica); apply
 renders from that file and from nothing else, and a missing file means
 paused, so a later apply never sends again what a flip paused. A running
@@ -87,11 +88,11 @@ from keel.manifest.facts import gather
 from keel.manifest.fields import inside
 from keel.system import filesync_api as api
 from keel.system import filesync_io as io
-from keel.system import filesync_owner
+from keel.system import filesync_lag, filesync_owner, filesync_return
 from keel.system import roles
 from keel.system.actions import Action, Note, Refuse, Run, WriteFile
 from keel.system.filesync_api import (  # noqa: F401  (the names callers use)
-    GUI_ADDRESS, GUI_PORT, LOOPBACK_LISTEN, PORT, RECEIVE, SEND,
+    GUI_ADDRESS, GUI_PORT, LOOPBACK_LISTEN, PORT, RECEIVE, SEND, SEND_RECEIVE,
     VERSIONING_KEEP)
 from keel.system.filesync_io import (  # noqa: F401
     APIKEY, DEVICE_FILE, DIR, HOME, PEER_FILE, PENDING, PUBLIC_MODE, RECORD,
@@ -118,13 +119,16 @@ NEVER_REPLICATED_HERE = NEVER_REPLICATED + ("/var/lib/keel", "/" + HOME)
 BAD_CHARS = re.compile(r"[\s\x00-\x1f\x7f*?\[\]{}\\]")
 
 
-# Before syncthing reads its configuration: with no state (a boot, as
-# /run is empty), every folder starts paused, whatever the file says. Only
+# Before syncthing reads its configuration: with no direction in the
+# state (a boot, as /run is empty, or a follow that paused the folders
+# before syncthing started: keel#383), every folder starts paused,
+# whatever the file says, so nothing is sent before the role is known. Only
 # the folder entries: a paused device never connects again (keel#228). The
 # first proven follow unpauses. "+" runs it as root (the state directory
 # is for root alone); sed -i keeps the owner of the file when root runs it.
 START_PAUSED = (
-    "/bin/sh -c 'test -e /{state} || ! test -f /{config} || sed -i -e"
+    "/bin/sh -c 'grep -qsxE \"primary|replica|returning\" /{state} ||"
+    " ! test -f /{config} || sed -i -e"
     " \"/<folder /,/<.folder>/s|<paused>false</paused>|"
     "<paused>true</paused>|\" /{config}'"
 ).format(state=STATE_FILE, config=CONFIG)
@@ -234,10 +238,11 @@ def stignore(excludes: tuple[str, ...], folder: str) -> str:
 
 
 def folder_type(role: str | None) -> str:
-    """A proven primary sends only; a replica receives only"""
+    """A replica receives only; a proven primary, and an old primary
+    that sends its files back, send and receive (keel#383)"""
     if role == "replica":
         return RECEIVE
-    return SEND
+    return SEND_RECEIVE
 
 
 def _add(parent, tag: str, text: str | None = None, **attributes):
@@ -267,9 +272,8 @@ def config_xml(device: str, peer_device: str | None, peer_address: str | None,
             _add(folder, "device", id=peer_device)
         _add(folder, "copyOwnershipFromParent", "true")
         _add(folder, "paused", str(paused).lower())
-        if kind == RECEIVE:
-            versioning = _add(folder, "versioning", type="simple")
-            _add(versioning, "param", key="keep", val=str(VERSIONING_KEEP))
+        versioning = _add(folder, "versioning", type="simple")
+        _add(versioning, "param", key="keep", val=str(VERSIONING_KEEP))
     _add(top, "device", id=device, name="keel", compression="metadata")
     if peer_device:
         peer = _add(top, "device", id=peer_device, name="keel-peer",
@@ -591,6 +595,9 @@ def _flip(root: str, doc: dict, application: dict, pair, role: str | None,
         found.fail("; ".join(refused))
         role = None
     want = role or io.PAUSED
+    returning = role == io.REPLICA and filesync_return.was_primary(root)
+    if returning and filesync_return.phase(root) == "send":
+        want = io.RETURNING
     device = ensure_identity(root, runner)
     if device is None:
         raise FlipError("syncthing's identity could not be made")
@@ -602,9 +609,16 @@ def _flip(root: str, doc: dict, application: dict, pair, role: str | None,
                      runner, found)
     peer = io.read(root, PEER_FILE)
     peer_address = pair.peer_address if pair else None
+    if role == io.PRIMARY:
+        io.write(root, io.DIRECTION, io.PRIMARY + "\n", SECRET_MODE,
+                 private_dir=True)
+    elif role == io.REPLICA and not returning:
+        io.write(root, io.DIRECTION, io.REPLICA + "\n", SECRET_MODE,
+                 private_dir=True)
     target.settle(want, peer, peer_address)
     if role == io.PRIMARY:
         _restore_owner(root, paths, found)
+        filesync_lag.promoted(root, found.say, _deliver(root, found))
     complete = True
     if role is not None and peer_address and here:
         asked = _ask_peer(here, pair.vip, peer_address, found)
@@ -622,6 +636,12 @@ def _flip(root: str, doc: dict, application: dict, pair, role: str | None,
         found.say("the other member's syncthing device ID is not known"
                   " yet: the folders wait for it")
         complete = False
+    if returning and peer is not None and \
+            not filesync_return.run(
+                root, paths, key, peer,
+                lambda state: target.settle(state, peer, peer_address),
+                found.say, _deliver(root, found)):
+        complete = False
     if role is not None:
         failed = roles.run(root, role, runner, found.say)
         if failed:
@@ -632,6 +652,15 @@ def _flip(root: str, doc: dict, application: dict, pair, role: str | None,
         io.remove(root, PENDING)
     found.say(f"syncthing: {len(paths)} folder(s) "
               + (role if role else "paused"))
+
+
+def _deliver(root: str, found):
+    """An alert through the monitor's channels, said in the follow"""
+    from keel.monitor import alerting
+
+    def deliver(title: str, text: str, check: str, level: str) -> bool:
+        return alerting.alert(root, found.say, title, text, check, level)
+    return deliver
 
 
 def _restore_owner(root: str, paths: tuple[str, ...], found) -> None:

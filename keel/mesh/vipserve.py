@@ -249,6 +249,7 @@ def released(here: Here, message: vipmsg.Message) -> Answer:
     def revoke(lease: str) -> None:
         here.local().revoke(lease)
     made_standby = quiesced(here, vip)
+    drained(here, vip)
     try:
         vipnode.release(here, vip, revoke)
     except VipError:
@@ -256,6 +257,26 @@ def released(here: Here, message: vipmsg.Message) -> Answer:
             unquiesced(here, vip)
         raise
     return Answer(200, b'{"released": true}')
+
+
+def drained(here: Here, vip: str) -> None:
+    """Before the VIP goes, and once the database takes no write: the
+    replica gets the files it still lacks, up to filehold.RELEASE_LIMIT
+    (keel#383). Never stops the release: what is left goes back when
+    this node joins as the replica (keel.system.filesync_return)"""
+    from keel.system import filehold
+    try:
+        doc = here.node.document()
+        left, why = filehold.drain(here.root, doc, filehold.RELEASE_LIMIT,
+                                   here.err)
+    except Exception as e:  # noqa: BLE001 - never stops the release
+        here.err(f"vip {vip}: the files were not drained: {e}")
+        return
+    if left != 0:
+        here.err(f"vip {vip}: the replica still lacks"
+                 f" {'some' if left is None else left} file change(s)"
+                 f"{f' ({why})' if why else ''}; the release goes on, and"
+                 " this node sends them back when it joins as the replica")
 
 
 def unquiesced(here: Here, vip: str) -> None:

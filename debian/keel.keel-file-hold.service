@@ -1,0 +1,24 @@
+# keel database hold-files (keel#383): when the system stops (a shutdown
+# or a reboot) on the primary of a pair that replicates files, wait until
+# the replica has every file, up to 120 s, before the VIP and the lease
+# go. It stops after the web server and PHP, so no new write is taken,
+# and before the VIP's controller, syncthing and the overlay, which it
+# needs. The VIP's controller, a transient unit of keel-vip,
+# is started with Before=keel-file-hold.service, so it stops after the
+# hold too; this file must not name it (systemd-run then refuses it).
+# A stop that is not the system's (an upgrade, a person) holds nothing.
+[Unit]
+Description=keel: at a stop of the primary, hold until the replica has every file
+After=network-online.target wg-quick@wg0.service etcd.service keel-vip.service syncthing.service mariadb.service postgresql.service
+Before=nginx.service apache2.service php8.4-fpm.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/usr/bin/keel database hold-files
+TimeoutStopSec=150
+
+[Install]
+WantedBy=multi-user.target

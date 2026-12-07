@@ -463,6 +463,68 @@ def cut_primary(report: dict, sync_s: float) -> None:
     report["cut_primary"] = found
 
 
+def send_back(report: dict, sync_s: float) -> None:
+    """keel#383: the old primary's files reach the new primary. A is the
+    primary, B its replica, in sync; the link is cut; A takes a file the
+    replica never got, and a change of post-03; B is promoted and takes
+    a file, a later change of post-03, and deletes post-02; the link
+    heals and A joins as the replica. A gives its file back, B's post-03
+    stays with A's kept as a conflict copy, A's empty post-04 never
+    replaces B's, post-02 stays deleted, and A's folders end receive
+    only: nothing of the primary is replaced or deleted"""
+    found = {}
+    content = "var/www/blog/content"
+    a_only = os.path.join(content, "only-on-the-old-primary.txt")
+    b_only = os.path.join(content, "only-on-the-new-primary.txt")
+    found["a_primary"] = flip("A", "primary")
+    found["b_replica"] = flip("B", "replica")
+    found["baseline_s"] = wait_until(in_sync, sync_s)
+    for n in (1, 2):
+        etcd_netns.leg(f"to{n}", "100%")
+    with open(os.path.join(ROOTS[0], a_only), "w") as fob:
+        fob.write("acknowledged on A, never sent\n")
+    old = os.path.join(ROOTS[0], content, "post-03.txt")
+    with open(old, "w") as fob:
+        fob.write("A's change, older\n")
+    os.utime(old, (time.time() - 600, time.time() - 600))
+    # a crash left this upload empty on the old primary: never sent over
+    # the primary's good copy (the real test of 2026-12-07)
+    open(os.path.join(ROOTS[0], content, "post-04.txt"), "w").close()
+    found["a_paused"] = flip("A", "none")
+    found["b_primary"] = flip("B", "primary")
+    with open(os.path.join(ROOTS[1], b_only), "w") as fob:
+        fob.write("written on the new primary\n")
+    with open(os.path.join(ROOTS[1], content, "post-03.txt"), "w") as fob:
+        fob.write("B's change, newer\n")
+    os.remove(os.path.join(ROOTS[1], content, "post-02.txt"))
+    for n in (1, 2):
+        etcd_netns.leg(f"to{n}")
+    flips = []
+    for _ in range(12):
+        flips.append(flip("A", "replica"))
+        if (_text(ROOTS[0], filesync_io.STATE_FILE) or "").strip() == \
+                "replica":
+            break
+    found["a_flips"] = flips
+    found["a_state"] = (_text(ROOTS[0], filesync_io.STATE_FILE) or ""
+                        ).strip()
+    found["a_direction"] = (_text(ROOTS[0], filesync_io.DIRECTION) or ""
+                            ).strip()
+    found["reached_s"] = wait_until(
+        lambda: os.path.exists(os.path.join(ROOTS[1], a_only)), sync_s)
+    found["converged_s"] = wait_until(in_sync, sync_s)
+    found["post02_on_a"] = os.path.exists(os.path.join(ROOTS[0], content,
+                                                       "post-02.txt"))
+    found["post03"] = [(_text(ROOTS[i], os.path.join(
+        content, "post-03.txt")) or "").strip() for i in (0, 1)]
+    found["post04"] = [(_text(ROOTS[i], os.path.join(
+        content, "post-04.txt")) or "").strip() for i in (0, 1)]
+    found["conflicts"] = [sorted(one for one in os.listdir(
+        os.path.join(ROOTS[i], content)) if CONFLICT in one) for i in (0, 1)]
+    found["a_counts"] = clean_counts("A", COUNTS_S)
+    report["send_back"] = found
+
+
 def partition(report: dict, sync_s: float) -> None:
     """The fifth profile: both legs at 100% loss while the primary
     writes, then healed; the checksums converge, the counters clean"""
@@ -637,7 +699,9 @@ def command(words: list[str], root: str, doc: dict, peer, here,
         return {"stopped": True}
     if words[:1] == ["clear-render"]:
         for name in (filesync.RECORD, filesync.CONFIG, filesync_io.STATE_FILE,
-                     filesync_io.PENDING, filesync_io.WATCH_STATE):
+                     filesync_io.PENDING, filesync_io.WATCH_STATE,
+                     filesync_io.DIRECTION, filesync_io.RETURNING_MARK,
+                     filesync_io.LAG_FILE):
             try:
                 os.remove(os.path.join(root, name))
             except OSError:
@@ -754,6 +818,7 @@ def driver() -> None:
         report["partition_baseline_s"] = wait_until(in_sync, 300)
         partition(report, 300)
         cut_primary(report, 300)
+        send_back(report, 300)
     except Exception as e:  # noqa: BLE001 - the report says how it ended
         report["error"] = repr(e)
         report["traceback"] = traceback.format_exc()

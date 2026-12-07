@@ -185,6 +185,23 @@ class TestTheFilesOnAPoorNetwork(unittest.TestCase):
         self.assertNotIn("error", found["proven_again"], found)
         self.assertIsNotNone(found["resume_sync_s"], found)
 
+    def test_an_old_primary_sends_its_files_back(self):
+        """keel#383: the gap of a failover closes with no person"""
+        found = self.profile("send_back")
+        self.assertEqual(found["a_state"], "replica", found)
+        self.assertEqual(found["a_direction"], "replica", found)
+        self.assertIsNotNone(found["reached_s"], found)
+        self.assertIsNotNone(found["converged_s"], found)
+        self.assertFalse(found["post02_on_a"], found)
+        self.assertEqual(found["post03"], ["B's change, newer"] * 2, found)
+        self.assertEqual(found["post04"], ["post-04.txt"] * 2, found)
+        for side in found["conflicts"]:
+            self.assertEqual(len(side), 1, found)
+        for path, counts in found["a_counts"]["counts"].items():
+            with self.subTest(path=path):
+                self.assertEqual(counts["type"], "receiveonly", found)
+                self.assertEqual(clean(counts), CLEAN, found)
+
 
 if __name__ == "__main__":
     unittest.main()

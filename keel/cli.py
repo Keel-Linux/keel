@@ -250,6 +250,21 @@ def build_parser() -> argparse.ArgumentParser:
     add_common_options(watch_parser)
     add_root_option(watch_parser, "watch the database of")
     watch_parser.set_defaults(handler="keel.commands.database_watch")
+    hold_parser = database_actions.add_parser(
+        "hold-files",
+        help="at a stop of the primary of a pair, wait until the replica has"
+        " every replicated file, up to a limit; what keel-file-hold.service"
+        " runs when the system stops (root, keel#383)",
+    )
+    add_common_options(hold_parser)
+    add_root_option(hold_parser, "hold the files of")
+    hold_parser.add_argument(
+        "--always", action="store_true",
+        help="hold also when the system is not stopping")
+    hold_parser.add_argument(
+        "--limit", type=float, default=None,
+        help="the longest wait in seconds (default 120)")
+    hold_parser.set_defaults(handler="keel.commands.database_hold_files")
     dump_parser = database_actions.add_parser(
         "dump",
         help="dump this node's database while it is the replica of a pair,"

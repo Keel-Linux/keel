@@ -28,10 +28,23 @@ STATE_FILE = "run/keel/filesync/state"
 # the database watch follows again until it is gone
 PENDING = f"{DIR}/pending"
 WATCH_STATE = f"{DIR}/counts"
+# primary or replica: the role of the last flip that set a direction,
+# kept across a boot (STATE_FILE is not). A node whose last direction
+# was primary sends its files back before it receives only (keel#383)
+DIRECTION = f"{DIR}/direction"
+# while an old primary sends its files back: the time it began, and the
+# time the alert of the limit went out
+RETURNING_MARK = f"{DIR}/returning"
+# the replica's file lag, as the database watch saw it last, for the
+# VIP controller's root half (keel#383): JSON, behind / connected / at
+LAG_FILE = f"{DIR}/lag"
 PAUSED = "paused"
 PRIMARY = "primary"
 REPLICA = "replica"
-STATES = (PAUSED, PRIMARY, REPLICA)
+# an old primary that joined as the replica: its folders send and
+# receive until the primary has every file it holds (keel#383)
+RETURNING = "returning"
+STATES = (PAUSED, PRIMARY, REPLICA, RETURNING)
 PUBLIC_MODE = 0o644
 SECRET_MODE = 0o600
 DIR_MODE = 0o700
@@ -57,7 +70,7 @@ def read(root: str, path: str) -> str | None:
 def folder_state(root: str) -> str:
     """The direction the folders have now; paused where nothing says"""
     found = read(root, STATE_FILE)
-    return found if found in (PRIMARY, REPLICA) else PAUSED
+    return found if found in (PRIMARY, REPLICA, RETURNING) else PAUSED
 
 
 def narrow(directory: str, mode: int) -> None:
