@@ -222,6 +222,10 @@ def quorum(paths: list[str], since: float, until: float) -> dict:
         seen = etcd_netns.samples(path, since, until)
         found[NAMES[index]] = {
             "samples": len(seen),
+            # how long after `since` the first sample came, and how long
+            # before `until` the last one
+            "first_s": round(seen[0]["t"] - since, 1) if seen else None,
+            "last_s": round(until - seen[-1]["t"], 1) if seen else None,
             "leaders": sorted({one["leader"] for one in seen
                                if one.get("leader")}),
             "terms": sorted({one["term"] for one in seen
@@ -311,6 +315,8 @@ def driver() -> None:
     for name in NAMES:
         report.setdefault("agents", {})[name] = agent_send(name, "ready",
                                                            120)
+    # once B's members' channel takes A's connection (keel#352)
+    report["reached"] = agent_send("A", f"reach {addr(1)}")
     report["paired"] = agent_send("A", f"pair {addr(1)}")
     for index, pid in enumerate(pids):
         tended(index, pid, roots[index], specs[index])
@@ -437,7 +443,7 @@ def command(here: vipnode.Here, words: list[str], log) -> dict | None:
         return {"code": etcdreissue.rollback(member, said.append),
                 "said": said}
     if words[:1] == ["epoch"]:
-        now = vipetcd.seen(vipetcd.local(here), here.mesh_id()).get(VIP)
+        now = vipetcd.seen(vip_netns.probe(here), here.mesh_id()).get(VIP)
         return {"epoch": now.epoch.epoch if now and now.epoch else None,
                 "holder": now.epoch.address if now and now.epoch else None}
     if words[:1] == ["overhead"]:
@@ -457,9 +463,18 @@ def command(here: vipnode.Here, words: list[str], log) -> dict | None:
     return vip_netns.command(here, words)
 
 
-def timed(call) -> float:
+def timed(call, failed: list[str] | None = None) -> float:
+    """The milliseconds of one call; a call that raises EtcdError is
+    counted in `failed` with its time, so the report keeps the numbers
+    instead of ending at the first call that ran out of time
+    (keel#352)"""
     started = time.monotonic()
-    call()
+    try:
+        call()
+    except EtcdError as e:
+        if failed is None:
+            raise
+        failed.append(str(e)[:160])
     return (time.monotonic() - started) * 1000
 
 
@@ -470,12 +485,19 @@ def overhead(here: vipnode.Here) -> dict:
     spawn = [timed(lambda: subprocess.run(
         [etcdclient.ETCDCTL, "version"], capture_output=True, check=True))
         for _ in range(ROUNDS)]
-    lease = client.grant(20)
-    keepalive = [timed(lambda: client.keepalive(lease))
+    failed: list[str] = []
+    lease = vip_netns.probe(here).grant(20)
+    keepalive = [timed(lambda: client.keepalive(lease), failed)
                  for _ in range(ROUNDS)]
     read = [timed(lambda: client.prefix(vipetcd.key_of(
-        here.mesh_id(), VIP, vipetcd.EPOCH))) for _ in range(ROUNDS)]
-    client.revoke(lease)
+        here.mesh_id(), VIP, vipetcd.EPOCH)), failed)
+        for _ in range(ROUNDS)]
+    try:
+        vip_netns.probe(here).revoke(lease)
+    except EtcdError as e:
+        # the rounds took more than the lease's 20 s: it is gone already
+        if etcdclient.LEASE_GONE not in str(e):
+            raise
 
     def summary(found):
         return {"median_ms": round(statistics.median(found), 1),
@@ -484,6 +506,7 @@ def overhead(here: vipnode.Here) -> dict:
             "read": summary(read),
             "renewal_ms_max": round(max(a + b for a, b in zip(keepalive,
                                                               read)), 1),
+            "failed": failed,
             "call_timeout_s": vipetcd.CALL_TIMEOUT,
             "release_after_s": vipetcd.RELEASE_AFTER}
 
@@ -518,8 +541,10 @@ def rbac(here: vipnode.Here, writes: bool = True) -> dict:
     """What this member may do to the VIP's keys and lease: write and
     delete them, revoke the holder's lease, and a transaction whose
     comparison fails (permission is checked before it is evaluated, so
-    a member that may write is let through, and nothing is written)"""
-    client = vipetcd.local(here)
+    a member that may write is let through, and nothing is written).
+    Asked with etcdctl's usual timeout: a call that ran out of the
+    controller's 2 s says nothing about a permission (keel#352)"""
+    client = vip_netns.probe(here)
     mesh = here.mesh_id()
     epoch = vipetcd.key_of(mesh, VIP, vipetcd.EPOCH)
     holder = vipetcd.key_of(mesh, VIP, vipetcd.HOLDER)
@@ -567,7 +592,7 @@ def mint(here: vipnode.Here) -> dict:
             etcdclient.Tls(os.path.join(root, etcdstate.ROOT_CERT), cert,
                            key), 5)
         found["minted_root"] = attempt(client.auth_enabled)
-    found["own_as_root"] = attempt(vipetcd.local(here).auth_enabled)
+    found["own_as_root"] = attempt(vip_netns.probe(here).auth_enabled)
     return found
 
 
