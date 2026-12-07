@@ -1,4 +1,4 @@
-keel (0.23.142) unstable; urgency=medium
+keel (0.23.150) unstable; urgency=medium
 
   * keel#391, the parts of the Patroni path of decision 0101 that the
     real test of 2026-12-07 made by hand:
@@ -33,7 +33,7 @@ keel (0.23.142) unstable; urgency=medium
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 16:00:00 +0000
 
-keel (0.23.141) unstable; urgency=medium
+keel (0.23.148) unstable; urgency=medium
 
   * Decision 0101, item 3: the Patroni path for a PostgreSQL database,
     selected per database by database.server.replication.manager:
@@ -81,6 +81,31 @@ keel (0.23.141) unstable; urgency=medium
     between the copies.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
+
+keel (0.23.142) unstable; urgency=medium
+
+  * The Monit check of keel's firewall table runs `keel firewall check`
+    through systemd-run (a transient unit, root with every capability).
+    Debian's monit.service keeps only CAP_DAC_READ_SEARCH, CAP_NET_RAW and
+    CAP_SYS_PTRACE, so under Monit `nft -c` failed with "Operation not
+    permitted" and Monit restarted keel-firewall.service on a node whose
+    table was right. Seen in the real test of keel#389 (0.23.138), which
+    made the checks of a pair node live.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 16:00:00 +0000
+
+keel (0.23.138) unstable; urgency=medium
+
+  * keel#389: a node that keel-init made in a cloud mode has no monitor
+    section, so Monit did not read the manifest's checks and a stopped
+    service of the pair (Redis in the Nextcloud failure campaign) stayed
+    stopped. On a node of a pair (cloud_simple, cloud_advanced) with no
+    monitor section, apply now includes /etc/keel/monit/keel-manifest.conf
+    from /etc/monit/conf.d/ when monit is installed, and keel diff
+    compares that link. monitor.enabled: false still removes it; a node in
+    simple with no section is left as it is.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 14:30:00 +0000
 
 keel (0.23.133) unstable; urgency=medium
 
