@@ -25,7 +25,9 @@ keel (0.23.134) unstable; urgency=medium
     28 s), the VIP controller marked its doubt 7 s after the stall, after
     the calls that open a turn, and after the other member had claimed.
     The doubt is now decided first in each turn of the holder, from the
-    last confirmed renewal, before any call.
+    last confirmed renewal, before any call, and only for the lease the
+    node holds now: the time of an older claim's lease (a move away and
+    back) is no doubt of a new claim (CI, postgres case c).
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 07:00:00 +0000
 
