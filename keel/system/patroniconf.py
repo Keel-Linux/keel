@@ -41,6 +41,18 @@ file of `patroni@<scope>.service` (Debian's unit reads
 - **pg_hba**: the replication user from each copy and from ::1. The
   line from ::1 is required: without it Patroni cannot read the timeline
   of a replica and does not elect (the real test of 0101);
+- **the REST API** (keel issue 391): Patroni guards its unsafe calls
+  (PATCH /config, POST /switchover, /failover, /restart, /reload) by
+  `restapi.allowlist`: the copies' addresses and ::1, with
+  `allowlist_include_members`. A mesh peer that is not a copy gets 403,
+  so it cannot turn off the synchronous mode. The GET calls (/patroni,
+  /cluster, the health checks) are not guarded, so keel's watch and the
+  checks still read them. keel calls the unsafe ones only on its own
+  copy, at the copy's own address, where the REST API listens: the
+  source of that call is the copy's address. The leader carries the VIP
+  as a deprecated address (`preferred_lft 0`, keel.mesh.vipnet.carry),
+  which the kernel never takes as a source, so the VIP is not in the
+  list;
 - **the watchdog**: on a VM Patroni arms /dev/watchdog (softdog) in
   mode `automatic`: a copy whose watchdog cannot be armed still leads,
   and Patroni logs it. `required` is not used until a real test on a VM
@@ -136,6 +148,31 @@ def other_centre_names(patroni: dict) -> list[str]:
             if str(one["centre"]) != str(patroni["primary_centre"])]
 
 
+def allowlist(patroni: dict) -> list[str]:
+    """Who may call the unsafe calls of Patroni's REST API: the copies
+    and the loopback, each a /128"""
+    found = [f"{ipaddress.ip_address(str(one['address']))}/128"
+             for one in patroni["copies"]]
+    return list(dict.fromkeys([*found, "::1/128"]))
+
+
+def rest_refused(restapi: dict, address: str, members: list[str]) -> bool:
+    """Whether Patroni 4.0.7 refuses an unsafe call from `address` with
+    the rendered `restapi` section; `members` are the addresses of the
+    members' REST APIs in etcd. The rule of RestApiServer.check_access
+    (patroni/api.py): with an allowlist or allowlist_include_members,
+    the source must be in one of the two"""
+    networks = [ipaddress.ip_network(str(one), strict=False)
+                for one in restapi.get("allowlist") or []]
+    if restapi.get("allowlist_include_members"):
+        networks += [ipaddress.ip_network(str(one), strict=False)
+                     for one in members]
+    if not networks:
+        return False
+    source = ipaddress.ip_address(str(address))
+    return not any(source in net for net in networks)
+
+
 def _host(address: str, port: int) -> str:
     return f"[{address}]:{port}"
 
@@ -174,6 +211,8 @@ def render(patroni: dict, replication_password: str, etcd_password: str,
         "restapi": {
             "listen": _host(address, REST_PORT),
             "connect_address": _host(address, REST_PORT),
+            "allowlist": allowlist(patroni),
+            "allowlist_include_members": True,
         },
         "etcd3": {
             "hosts": [_host(str(one), GATEWAY_PORT)

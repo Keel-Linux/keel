@@ -40,6 +40,7 @@ from keel.spec.validate_firewall import validate_firewall
 from keel.spec.validate_extras import validate_locale, validate_users
 from keel.spec.validate_monitor import validate_monitor
 from keel.spec.validate_network import validate_network
+from keel.spec.validate_patroni import validate_voter
 from keel.spec.validate_secret import validate_secret
 
 
@@ -96,6 +97,7 @@ def validate(doc: dict, *, check_secret_files: bool = True,
         doc.get("monitor"), doc.get("security"), check_secret_files
     ))
     errors.extend(validate_appliance(doc, paired_vips))
+    errors.extend(validate_voter(doc))
     errors.extend(against_manifests(doc, facts))
     errors.extend(validate_firewall(doc))
     return errors

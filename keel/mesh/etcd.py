@@ -337,9 +337,10 @@ def join_request(etcd: Etcd) -> Request | None:
     round, point 3)"""
     from keel.mesh import observer
     try:
-        if not ready(etcd.node.document()):
+        doc = etcd.node.document()
+        if not ready(doc):
             return None
-        if observer.client_only(etcd.root):
+        if observer.client_only(etcd.root, doc):
             # an observer is no etcd member: it reads and writes as a
             # client of the voters (decision 0045, section 11; keel#372)
             etcd.err("etcd: this node is an observer; it joins etcd as a"

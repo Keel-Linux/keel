@@ -139,7 +139,8 @@ def answer(member: Etcd, body: bytes, key: str) -> Answer:
         doc = member.node.document()
         from keel.mesh import observer
         # an observer is no etcd member (keel#372): never enrolled
-        runs = etcd.ready(doc) and not observer.client_only(member.root)
+        runs = etcd.ready(doc) and not observer.client_only(member.root,
+                                                          doc)
         if message.kind == etcdmsg.PROBE:
             return Answer(200, etcdmsg.probe_dumps(
                 runs, etcdstate.root_fingerprint(member.root),

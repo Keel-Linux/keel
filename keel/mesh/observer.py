@@ -116,9 +116,15 @@ def unmark(root: str) -> None:
         pass
 
 
-def client_only(root: str) -> bool:
-    """An observer that is no etcd member: marked, and in no cluster. The
-    witness is marked after it is in etcd, so it stays a voter"""
+def client_only(root: str, doc: dict | None = None) -> bool:
+    """A node that is no etcd member. A Patroni copy that is not the etcd
+    voter of its centre is one, by the spec (one voter per centre,
+    decision 0101, point 3; keel issue 391). An observer is one: marked,
+    and in no cluster. The witness is marked after it is in etcd, so it
+    stays a voter"""
+    from keel.spec import validate_patroni
+    if validate_patroni.client_only(doc):
+        return True
     return marked(root) and etcdstate.cluster(root) is None
 
 
@@ -580,13 +586,14 @@ def refusal(doc: dict) -> str | None:
 
 def enable(member, out: Callable[[str], None]) -> int:
     """keel mesh observer enable"""
-    problem = refusal(member.node.document())
+    doc = member.node.document()
+    problem = refusal(doc)
     if problem:
         out(f"Error: {problem}")
         return exits.USAGE
     mark(member.root)
     out("observer: enabled" + (" (no etcd member: it joins etcd as a"
-                               " client)" if client_only(member.root)
+                               " client)" if client_only(member.root, doc)
                                else ""))
     if identity.read(member.root) is not None:
         try:
@@ -612,7 +619,8 @@ def status(member, out: Callable[[str], None]) -> int:
     """keel mesh observer status"""
     root = member.root
     out(f"observer: {'enabled' if marked(root) else 'disabled'}"
-        + (", no etcd member" if client_only(root) else ""))
+        + (", no etcd member" if client_only(root, member.node.document())
+           else ""))
     found = etcdpki.blocks(etcdstate.read(root, CERT) or "")
     if found:
         out(f"certificate: {etcdpki.subject(found[0])}, until"
