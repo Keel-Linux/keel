@@ -63,7 +63,8 @@ class TestWanted(Formed):
             ("read", PREFIX), ("readwrite", f"{PREFIX}etcd/"),
             ("readwrite", f"{PREFIX}vips/")})
         self.assertEqual(found.roles[f"keel-vip-{VIP}"], {
-            ("readwrite", f"{PREFIX}vip/{VIP}/")})
+            ("readwrite", f"{PREFIX}vip/{VIP}/"),
+            ("readwrite", f"{PREFIX}check/{VIP}/")})
         self.assertEqual(found.users["root"], {"root"})
         self.assertEqual(found.users[etcdstate.name(address(0))],
                          {etcdauth.MEMBER_ROLE, f"keel-vip-{VIP}"})
@@ -148,7 +149,9 @@ class TestPairs(Formed):
         role = f"keel-vip-{VIP}"
         self.assertEqual(self.fake.roles_[role],
                          {("readwrite", f"{PREFIX}vip/{VIP}/",
-                           f"{PREFIX}vip/{VIP}0")})
+                           f"{PREFIX}vip/{VIP}0"),
+                          ("readwrite", f"{PREFIX}check/{VIP}/",
+                           f"{PREFIX}check/{VIP}0")})
         self.assertIn(role, self.fake.users_[etcdstate.name(address(0))])
         self.assertIn(role, self.fake.users_[etcdstate.name(address(1))])
         self.assertNotIn(role, self.fake.users_[etcdstate.name(address(2))])

@@ -1,0 +1,23 @@
+# keel mesh observer run (decision 0045, section 11; keel#372): on an
+# observer of the cloud advanced pairs (the witness, or a node that is
+# no etcd member), check the check address of each member of each pair
+# every 5 s and write the results to etcd, on the observer's lease.
+# Nothing to do on a node that keel mesh observer enable did not mark.
+[Unit]
+Description=keel: observe the check addresses of the cloud advanced pairs
+ConditionPathExists=/var/lib/keel/observer/enabled
+After=network-online.target wg-quick@wg0.service etcd.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/keel mesh observer run
+Restart=always
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

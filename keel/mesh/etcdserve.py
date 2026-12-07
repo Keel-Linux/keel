@@ -137,9 +137,12 @@ def answer(member: Etcd, body: bytes, key: str) -> Answer:
     try:
         message = checked(member, body, key)
         doc = member.node.document()
+        from keel.mesh import observer
+        # an observer is no etcd member (keel#372): never enrolled
+        runs = etcd.ready(doc) and not observer.client_only(member.root)
         if message.kind == etcdmsg.PROBE:
             return Answer(200, etcdmsg.probe_dumps(
-                etcd.ready(doc), etcdstate.root_fingerprint(member.root),
+                runs, etcdstate.root_fingerprint(member.root),
                 etcdstate.cluster(member.root) is not None,
                 etcd.own_address(member.node),
                 etcdstate.holds_root(member.root),
@@ -148,9 +151,9 @@ def answer(member: Etcd, body: bytes, key: str) -> Answer:
             return holder(member, message)
         if message.kind == etcdmsg.PAIR:
             return paired(member, message)
-        if not etcd.ready(doc):
+        if not runs:
             raise Refusal(409, "this node does not run etcd (cloud advanced"
-                          " members only)")
+                          " members only, never an observer)")
         if message.kind == etcdmsg.ENROLL:
             csr = etcdstate.member_request(member.root)
             return Answer(200, json.dumps({
@@ -330,6 +333,60 @@ def database_issued(member: Etcd, message: etcdmsg.Message, address: str,
         "grant": etcdmsg.grant_data(found)}).encode())
 
 
+def observer_issued(member: Etcd, message: etcdmsg.Message, address: str,
+                    key: str) -> Answer:
+    """On the root's holder: an observer's client certificate (decision
+    0045, section 11; keel#372), for the address the holder knows the
+    sender's own key by; the observer kept, its role converged when
+    etcd's auth is on, and the voters' addresses it reads and writes
+    through. No learner is added: an observer is no etcd member"""
+    try:
+        csr = etcdmsg.csr(message.body.get("csr"))
+    except ProtocolError as e:
+        raise Refusal(400, str(e)) from None
+    if csr is None:
+        raise Refusal(400, "no request to sign")
+    if not same_key(key, message.sender):
+        raise Refusal(403, "an observer certificate is asked by the node it"
+                      " is for, and no other")
+    known = claimed(member, address)
+    if known is None or not same_key(known, message.sender):
+        raise Refusal(403, f"{address} is not the address this node knows"
+                      f" {message.sender} by")
+    try:
+        found, voters = observer_signed(member, csr, address, key)
+    except StateError as e:
+        raise Refusal(403, str(e)) from None
+    member.err(f"etcd: an observer certificate for {address} signed with"
+               f" the root, asked by {message.sender}")
+    return Answer(200, json.dumps({
+        "grant": etcdmsg.grant_data(found), "endpoints": voters}).encode())
+
+
+def observer_signed(member: Etcd, csr: str, address: str,
+                    key: str) -> tuple[etcdstate.Grant, list[str]]:
+    """On the root's holder, for itself or for a node that asks: the
+    observer's certificate, the observer kept and its role converged,
+    and the voters' addresses; raises StateError"""
+    found = etcdstate.observer_grant(member.root, csr, address, key)
+    etcdauth.keep_observer(member.root, address)
+    formed = etcdstate.cluster(member.root)
+    voters = list(formed.addresses()) if formed else []
+    if formed is None:
+        return found, voters
+    try:
+        client = member.admin()
+        voters = [one.address for one in client.members()
+                  if one.address and not one.learner] or voters
+        if etcdauth.enabled(member, client):
+            for line in etcdauth.reconcile(member, client):
+                member.err(f"etcd: {line}")
+    except EtcdError as e:
+        member.err(f"etcd: the observer {address}'s role waits ({e});"
+                   " keel mesh etcd tend converges it")
+    return found, voters
+
+
 def pair_bound(member: Etcd, message: etcdmsg.Message, vip: str,
                key: str) -> None:
     """A VIP goes into a database certificate's SANs only on the signed
@@ -383,6 +440,8 @@ def holder(member: Etcd, message: etcdmsg.Message) -> Answer:
         raise Refusal(400, "no WireGuard key for the member")
     if message.kind == etcdmsg.ISSUE and body.get("kind") == "database":
         return database_issued(member, message, address, removed)
+    if message.kind == etcdmsg.ISSUE and body.get("kind") == "observer":
+        return observer_issued(member, message, address, removed)
     if message.kind == etcdmsg.ISSUE:
         try:
             csr = etcdmsg.csr(body.get("csr"))
@@ -439,7 +498,14 @@ def removed_from_etcd(member: Etcd, address: str) -> None:
                 etcdstate.name(address) in client.users():
             client.user_delete(etcdstate.name(address))
             member.err(f"etcd: the user of {address} deleted")
-    except EtcdError as e:
+        if etcdauth.drop_observer(member.root, address):
+            if etcdauth.enabled(member, client) and \
+                    etcdstate.observer_name(address) in client.users():
+                client.user_delete(etcdstate.observer_name(address))
+            for line in etcdauth.reconcile(member, client):
+                member.err(f"etcd: {line}")
+            member.err(f"etcd: the observer at {address} removed")
+    except (EtcdError, StateError) as e:
         member.err(f"etcd: the member at {address} was not removed from"
                    f" etcd ({e})")
 

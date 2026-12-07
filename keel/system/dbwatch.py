@@ -210,6 +210,10 @@ def watch(root: str, spec: str, out: Callable[[str], None],
     # section 10 A)
     if not pairtoken.follow(root, spec, pair, out):
         code = exits.APPLY_FAILED
+    from keel.system import checktarget
+    # this member's check target for the observers (decision 0045,
+    # section 11; keel#372)
+    checktarget.publish(root, spec, doc, pair, out)
     from keel.system import filesync_watch
     # one alert per change of the set of counts, and one when every
     # folder is clean again (0050's amendment, point 8)
