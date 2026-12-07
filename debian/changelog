@@ -1,3 +1,21 @@
+keel (0.23.149) unstable; urgency=medium
+
+  * keel#252: keel diff reported derived.monit as drift on a machine
+    whose keel package is not the keel that runs the diff. The appliance
+    gate runs keel diff from keel's main on a published layer whose first
+    boot rendered /etc/keel/monit/keel-manifest.conf with the keel
+    package it holds (trixie-testing); a node just upgraded holds the
+    file of its old keel until the next apply. Each change of the render
+    (0.23.142, the check of the firewall table through systemd-run) then
+    read as drift. The file now names the keel that rendered it (a line
+    "# rendered by keel VERSION" under the header), and keel diff
+    compares only a file of its own version: another version's file, or
+    one with no such line (an older keel), is "not compared" with the
+    reason and the apply that writes it again. A hand edit of a file of
+    the same version is still drift.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 20:00:00 +0000
+
 keel (0.23.142) unstable; urgency=medium
 
   * The Monit check of keel's firewall table runs `keel firewall check`
