@@ -31,6 +31,12 @@ keel (0.23.129) unstable; urgency=medium
     Debian unit does not); each copy binds the VIP before it carries it;
     a copy whose Patroni does not answer gives up the VIP when another
     copy leads; the commit alert needs two runs in a row.
+  * Two centres (0101 point 3, amended 2026-12-07): synchronous_mode
+    true, synchronous_node_count 2, not strict. Every acknowledged write
+    is on all 3 copies while they are up; when copies are out the leader
+    waits for those left, and commits alone when none is left, so the
+    loss of a whole centre moves with no wait. keel alerts "commits in
+    one centre only". Three centres keep the strict quorum.
   * apply plans only what differs (the directories, the tmpfiles and
     watchdog files, softdog), and refuses to stop Debian's cluster
     17/main while it holds a database beyond the three of initdb.

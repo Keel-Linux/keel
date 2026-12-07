@@ -18,8 +18,9 @@ Patroni elects; keel follows it here (decision 0101, point 2):
   lowers the line to the second copy of the same centre: no copy commits
   alone, but a loss of that centre now loses writes. When two runs in a
   row see it, the leader sends an alert, again each REPEAT_S while it lasts, and once
-  when it ends. With no synchronous standby at all, writes stop
-  (`synchronous_mode_strict`); that is alerted the same way. The state
+  when it ends. With no synchronous standby at all, the leader commits
+  alone (two centres, 0101 point 3 as amended) or writes stop (three
+  centres, strict); that is alerted the same way. The state
   between runs is /var/lib/keel/database/patroni-commit.json.
 """
 
@@ -198,10 +199,12 @@ def alert_commit(root: str, patroni: dict, cluster: dict | None,
                        " now loses acknowledged writes (decision 0101,"
                        " point 3).")
     else:
-        title, text = ("writes stop: no copy acknowledges commits",
-                       "No standby is synchronous. Patroni keeps every"
-                       " commit waiting (synchronous_mode_strict) until a"
-                       " copy returns (decision 0101).")
+        title, text = ("commits in one centre only, on one copy",
+                       "No standby is synchronous. With two centres the"
+                       " leader commits alone until a copy returns: a"
+                       " failure of this copy now loses acknowledged"
+                       " writes. With three centres writes wait"
+                       " (decision 0101).")
     if alert(f"{patroni['scope']}: {title}", text):
         _write(root, STATE, json.dumps({"state": found, "sent": now,
                                         "seen": found}) + "\n")

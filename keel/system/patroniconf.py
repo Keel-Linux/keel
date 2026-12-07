@@ -7,12 +7,20 @@ file of `patroni@<scope>.service` (Debian's unit reads
 /etc/patroni/<scope>.yml). The values that are not in the spec come from
 0101 and from its real tests:
 
-- **the commit rule** (point 3): `synchronous_mode: quorum` with
-  `synchronous_mode_strict: true`, so no copy ever commits alone. With
-  two centres `synchronous_node_count` is 2: Patroni writes `ANY 2 (a2,
-  b1)`, so each commit waits for the copy in the other centre while it is
-  up, and falls back to `ANY 1 (a2)` when it is down. With three centres
-  it is 1: `ANY 1 (the other two)` (point 4);
+- **the commit rule, two centres** (point 3, amended 2026-12-07):
+  `synchronous_mode: true`, `synchronous_node_count` 2, not strict.
+  While both other copies are up, each commit waits for both, so every
+  acknowledged write is on all 3 copies. When copies are out, Patroni
+  waits for the ones that are left, and with none left the leader
+  commits alone. So the loss of a whole centre moves with no wait: the
+  survivor holds the leader key with the etcd majority (the tie-breaker
+  agrees) and commits with what is left, and keel alerts. An old primary
+  without the leader key demotes, so two primaries cannot write. The
+  named limit: a second failure of the survivor before the other copies
+  return loses the writes it acknowledged alone;
+- **the commit rule, three centres** (point 4): `synchronous_mode:
+  quorum`, strict, `synchronous_node_count` 1: `ANY 1 (the other two)`.
+  A centre loss leaves 2 copies, so no copy needs to commit alone;
 - **the order of the candidates**: the tag `failover_priority` is 2 on
   the copies of the primary centre and 1 on the others, so a copy in the
   primary centre takes the role when the positions are equal;
@@ -101,6 +109,14 @@ def sync_count(patroni: dict) -> int:
     return 2 if len(centres(patroni)) == 2 else 1
 
 
+def sync_mode(patroni: dict) -> dict:
+    """Two centres: wait for every copy that is up, never stop writes
+    (0101, point 3 as amended). Three centres: a strict quorum"""
+    if len(centres(patroni)) == 2:
+        return {"synchronous_mode": True, "synchronous_mode_strict": False}
+    return {"synchronous_mode": "quorum", "synchronous_mode_strict": True}
+
+
 def priority(patroni: dict, name: str) -> int:
     own = next(one for one in patroni["copies"] if str(one["name"]) == name)
     return (PRIMARY_PRIORITY
@@ -178,8 +194,7 @@ def render(patroni: dict, replication_password: str, etcd_password: str,
                 "ttl": TTL,
                 "loop_wait": LOOP_WAIT,
                 "retry_timeout": RETRY_TIMEOUT,
-                "synchronous_mode": "quorum",
-                "synchronous_mode_strict": True,
+                **sync_mode(patroni),
                 "synchronous_node_count": sync_count(patroni),
                 "check_timeline": True,
                 "postgresql": {

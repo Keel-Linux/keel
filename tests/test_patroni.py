@@ -157,8 +157,8 @@ class TestConf(unittest.TestCase):
     def test_two_centres_wait_for_both_standbys(self):
         found = self.render()
         dcs = found["bootstrap"]["dcs"]
-        self.assertEqual(dcs["synchronous_mode"], "quorum")
-        self.assertIs(dcs["synchronous_mode_strict"], True)
+        self.assertIs(dcs["synchronous_mode"], True)
+        self.assertIs(dcs["synchronous_mode_strict"], False)
         self.assertEqual(dcs["synchronous_node_count"], 2)
         self.assertEqual(dcs["ttl"], 20)
         self.assertEqual(found["tags"]["failover_priority"], 2)
@@ -170,6 +170,10 @@ class TestConf(unittest.TestCase):
         found = self.render(patroni)
         self.assertEqual(found["bootstrap"]["dcs"]["synchronous_node_count"],
                          1)
+        self.assertEqual(found["bootstrap"]["dcs"]["synchronous_mode"],
+                         "quorum")
+        self.assertIs(found["bootstrap"]["dcs"]["synchronous_mode_strict"],
+                      True)
         self.assertEqual(found["tags"]["failover_priority"], 1)
         self.assertEqual(found["postgresql"]["connect_address"],
                          f"[{B1}]:5432")
@@ -466,7 +470,7 @@ class TestRole(unittest.TestCase):
         check(stopped, 7000)
         self.assertEqual(len(self.alerts), 3, "one run is not enough")
         check(stopped, 7030)
-        self.assertIn("writes stop", self.alerts[-1])
+        self.assertIn("one copy", self.alerts[-1])
 
     def test_only_the_leader_alerts(self):
         patroni = patroni_mapping()
