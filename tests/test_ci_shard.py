@@ -72,6 +72,18 @@ class TestTheShards(unittest.TestCase):
         # the required check is "tests / tests": the gate keeps the name
         self.assertIn("\n  tests:\n    needs: unit\n", text)
 
+    def test_a_red_shard_makes_the_required_check_red(self):
+        """Forgejo reports a skipped job as a success ("Has been
+        skipped"). A job that needs a red shard is skipped, so the gate
+        runs always and fails unless every shard passed"""
+        with open(os.path.join(REPO, ".forgejo", "workflows",
+                               "tests.yml")) as fob:
+            text = fob.read()
+        gate = text.split("\n  tests:\n", 1)[1].split("\n  # ", 1)[0]
+        self.assertIn("\n    if: ${{ always() }}\n", gate)
+        first = gate.split("steps:", 1)[1].split("- uses:", 1)[0]
+        self.assertIn('test "${{ needs.unit.result }}" = success', first)
+
 
 if __name__ == "__main__":
     unittest.main()

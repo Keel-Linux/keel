@@ -64,9 +64,19 @@ jobs:
           if-no-files-found: error
   tests:
     needs: unit
+    # Forgejo reports a skipped job as a success ("Has been skipped"),
+    # and a job that needs a red shard is skipped: the gate runs always
+    # and its first step fails unless every shard passed
+    if: ${{ always() }}
     runs-on: keel-host
     timeout-minutes: 10
     steps:
+      - name: Every shard passed
+        run: |
+          test "${{ needs.unit.result }}" = success || {
+            echo "::error::the unit-test shards did not all pass: ${{ needs.unit.result }}"
+            exit 1
+          }
       - uses: actions/checkout@v7
       - name: Python in a virtual environment (the system python3 of the runner host)
         run: |
