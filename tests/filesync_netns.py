@@ -53,13 +53,12 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import etcd_netns
-import netns_wait
 from etcd_netns import measured, sh, tune
 from manifest_helpers import (HOOKS, UNITS, app_fixture, hook, overlay,
                               put, unit)
 
-from keel.mesh import (identity, memberd, memberlink, signing, sync, trust,
-                       vipnode, vippromote)
+from keel.mesh import (identity, memberd, signing, sync, trust, vipnode,
+                       vippromote)
 from keel.mesh.node import Node
 from keel.network import wireguard
 from keel.system import filesync, filesync_api, filesync_io
@@ -88,9 +87,6 @@ LOSSY_PINGS = 300
 # the folders must report no missing file within this time of the trees
 # being equal (the counters follow the index exchange)
 COUNTS_S = 60
-# the longest A waits for B's members' channel to take its connection
-# through the overlay before the pair's ask (keel#352)
-REACH_S = 120
 PIDS: list[int] = []
 CHILDREN: list[subprocess.Popen] = []
 AGENTS: dict[str, subprocess.Popen] = {}
@@ -660,11 +656,6 @@ def command(words: list[str], root: str, doc: dict, peer, here,
         said = []
         return {"code": vippromote.pair(here, words[1], said.append),
                 "said": said}
-    if words[:1] == ["reach"]:
-        return netns_wait.reached(
-            lambda: memberlink.connected(
-                words[1], here.iface(), memberlink.PORT,
-                memberlink.CONNECT_TIMEOUT).close(), REACH_S)
     if words[:1] == ["devices"]:
         return {"device": filesync.device_id(root),
                 "peer": ( _text(root, filesync.PEER_FILE) or "").strip()}
@@ -727,12 +718,18 @@ def driver() -> None:
         report.setdefault("agents", {})[name] = agent_send(name, "ready",
                                                            120)
     # the operator's `keel vip pair`, on A, with B's overlay address:
-    # the pair record the device message needs (it rides on the pair).
-    # On a cold tunnel the first handshake can outlast the ask's connect
-    # timeout: the pair waits until B's members' channel takes A's
-    # connection (keel#352)
-    report["reached"] = agent_send("A", f"reach {OVERLAY.format(n=2)}")
-    report["paired"] = agent_send("A", f"pair {OVERLAY.format(n=2)}")
+    # the pair record the device message needs (it rides on the pair)
+    # on a cold tunnel the first handshake can outlast the ask: warm it,
+    # and ask again where it timed out
+    subprocess.run(["nsenter", "-t", str(PIDS[0]), "-n", "ping", "-6", "-I",
+                    "wg0", "-c", "5", "-i", "0.5", "-W", "3",
+                    OVERLAY.format(n=2)], capture_output=True, check=False,
+                   timeout=60)
+    for _ in range(5):
+        report["paired"] = agent_send("A", f"pair {OVERLAY.format(n=2)}")
+        if report["paired"].get("code") == 0:
+            break
+        time.sleep(3)
     try:
         for name, profile in PROFILES.items():
             clear_node("B", with_files=True)

@@ -1,3 +1,23 @@
+keel (0.23.144) unstable; urgency=medium
+
+  * keel#378: the check address of a pair (keel vip serve-check) no
+    longer answers 503 on a healthy primary under load. A new psql for
+    each round took a median of 1.2 s under stress-ng on the BR1 test VM,
+    past the 1 s limit, and each pass of the limit was a refusal: 503 for
+    up to 27 s at a time. Now one database client stays open and gets one
+    query and a marker of the round per round (keel.system.dbsession); a
+    client with no answer within 0.8 s is killed and that round is no
+    refusal: the last pass stays with its own time and still ends at
+    3 s. A stopped, refusing or read-only database is a refusal at once.
+    The spec and the own WireGuard key are read again only when their
+    file changed, and the VIP is read from /proc/net/if_inet6, so a round
+    starts no process. The role file, the VIP on wg0 and the doubt mark
+    are read again at each request. A round longer than 1 s is followed
+    at once; the first request after a start waits for the first round;
+    each change of verdict is one journal line with its reason.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 15:00:00 +0000
+
 keel (0.23.142) unstable; urgency=medium
 
   * The Monit check of keel's firewall table runs `keel firewall check`
@@ -480,6 +500,7 @@ keel (0.23.104) unstable; urgency=medium
     reports a peer the spec does not declare.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Wed, 25 Nov 2026 00:00:00 +0000
+
 keel (0.23.103) unstable; urgency=medium
 
   * keel#322: the ruleset loses the init fence rule when the fence is
@@ -2100,6 +2121,7 @@ keel (0.23.13) unstable; urgency=medium
     made from; a rootfs assembled without --template is not checked.
 
  -- Marcos Mendez <mendez.foto@gmail.com>  Fri, 09 Oct 2026 22:30:00 +0000
+
 keel (0.23.12) unstable; urgency=medium
 
   * A member that keel mesh sync adds live is kept with no handshake
