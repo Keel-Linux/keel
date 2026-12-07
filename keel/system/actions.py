@@ -100,6 +100,25 @@ class InstallRuleset:
 
 
 @dataclass(frozen=True)
+class InstallNginxFile:
+    """Write a file of Nginx and keep it only when `nginx -t` accepts it
+
+    Carried out by Effects.nginx_file: the file is written, nginx checks
+    the whole configuration, and a file it refuses is put back as it was
+    (or removed when it was not there), so the next reload or start of
+    Nginx does not fail on it.
+    """
+
+    path: str
+    content: str
+    summary: str
+
+    def describe(self) -> str:
+        return (f"{self.summary}; checked by nginx -t, and put back as it"
+                " was when nginx refuses it (mode 0644)")
+
+
+@dataclass(frozen=True)
 class RecordState:
     """Write keel's record of the firewall state (keel.system.fwrecord):
     by a rename, so a link at its path is never followed"""
@@ -145,10 +164,13 @@ class SetBouncerMode:
 
 @dataclass(frozen=True)
 class WriteFile:
-    """Write `content` to `path` (relative to the root) with mode and owner"""
+    """Write `content` to `path` (relative to the root) with mode and owner
+
+    `content` is bytes for a binary file, Garage's node key for one.
+    """
 
     path: str
-    content: str
+    content: str | bytes
     mode: int
     owner: str | None
     summary: str
@@ -492,7 +514,7 @@ Change = (Run | RunSql | WriteFile | RemoveFile | MakeDir | Symlink
           | SwitchNetwork | GenerateKey | AdoptKey | SeedReplica
           | LockReplica | UnlockAccounts | PromoteReplica | Attempt
           | AddBouncer | SetBouncerMode | InstallRuleset | RecordState
-          | KeepCopy
+          | KeepCopy | InstallNginxFile
           | EnsureDatabaseTls | FollowVip)
 Action = Change | Note | Refuse
 

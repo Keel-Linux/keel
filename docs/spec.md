@@ -46,7 +46,8 @@ version: 1
 
 The other top level keys are `instance`, `network`, `tls`, `secrets`, `app`,
 `hub`, `security`, `first_login_wizard`, `preseed`, `users`, `locale`,
-`database`, `monitor`, `appliance`, `installation`, `overlays` and `firewall`, each optional and each a mapping except `first_login_wizard`. A file with `version: 1` and nothing else is valid and renders to an
+`database`, `monitor`, `appliance`, `installation`, `overlays`, `firewall`
+and `object_store`, each optional and each a mapping except `first_login_wizard`. A file with `version: 1` and nothing else is valid and renders to an
 empty conf.
 
 ## instance
@@ -1184,6 +1185,40 @@ writes the file and `keel-firewall.service` loads it at boot. An image
 build that wants a node closed from its first packet declares
 `state: enforce`: under `--root` keel sees no socket, so a section that
 says nothing writes report there.
+
+## object_store
+
+The object store of the node (handbook decision 0103): Garage on the
+mesh, with one node in each zone. Garage keeps 3 copies of each object,
+one in each zone, and answers a write when 2 zones have it. Nextcloud
+keeps its files there in the cloud modes.
+
+```yaml
+overlays:
+  garage: enabled
+object_store:
+  zone: br1
+  capacity: 200G
+  rpc_secret:
+    file: /etc/keel/secrets/garage-rpc
+  peers:
+    - {address: fd1e:f93c:cc96::2, zone: br2, capacity: 200G}
+    - {address: fd1e:f93c:cc96::3, zone: z3, capacity: 200G}
+```
+
+| Field | State | Notes |
+| --- | --- | --- |
+| `object_store` | system | Only in `installation.mode` `cloud_simple` or `cloud_advanced`: standalone keeps the data directory. It needs `overlays.garage: enabled`, and `overlays.garage: enabled` needs it. It needs `network.overlay.wireguard.address`: Garage binds to the mesh address of the node, never to the VIP |
+| `object_store.zone` | system | Required. The zone of this node, 1 to 32 of `a-z 0-9 -`. One zone in each site: keel cannot see the site of a node, so the commissioning checks it |
+| `object_store.capacity` | system | Required. The space that this node gives to the store, a number and `G` or `T` (`200G`, `2T`) |
+| `object_store.rpc_secret` | system | Required. The RPC secret of the cluster, the same on each store node, as a `file:` reference (a mapping, `{file: PATH}`). The file holds 64 hexadecimal characters (`openssl rand -hex 32`). A `generate:` is refused: it differs on each node |
+| `object_store.peers` | system | Required. The other store nodes, at least 2, the same list on each node less the node itself. Each one is a mapping of `address` (its mesh address, IPv6, not the address of this node, not in the VIP range, once only), `zone` (not the zone of this node, once only) and `capacity` |
+
+**What apply writes** ([docs/apply.md](apply.md)): the node key, the
+copy of the secret that Garage reads, `/etc/garage.toml` and the local
+endpoint of an application. No key goes over the network: each node
+derives the node id of each peer from the secret and the address of the
+peer.
 
 ## Not in the spec yet
 

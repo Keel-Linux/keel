@@ -58,7 +58,7 @@ from keel.system.appstate import (
     ApplianceState,
     overlay_units,
 )
-from keel.system import anubiskey, filesync
+from keel.system import anubiskey, filesync, garage
 from keel.system.crowdsec import OVERLAY as CROWDSEC
 from keel.system.crowdsec import CAPI, LAPI, plan_identity
 from keel.system.etcd import OVERLAY as ETCD
@@ -227,9 +227,12 @@ def plan_overlay(name: str, wanted: str | None, units: tuple[str, ...],
         # what reacts to the overlay lets go of it before its units stop
         actions += hooked
     waits = on and name == VIP and state.vip_waits
+    # Garage starts in the object_store step, after its node key: with no
+    # key it makes a random one (decision 0103)
+    deferred = on and name == garage.OVERLAY
     for unit in (units if on else tuple(reversed(units))):
         found = state.units[unit]
-        if waits:
+        if waits or deferred:
             # enabled, never started: its start condition is etcd's
             # cluster, so a start does nothing (keel#106)
             actions += start(systemctl, unit, found, False, False)

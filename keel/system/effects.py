@@ -25,6 +25,7 @@ from keel.system.actions import (
     EnsureDatabaseTls,
     FollowVip,
     GenerateKey,
+    InstallNginxFile,
     InstallRuleset,
     KeepCopy,
     RecordState,
@@ -46,6 +47,7 @@ from keel.system import crowdsec, dbpgpromote, dbpgseed, dbreadonly, \
     dbseed, fwinstall, fwrecord
 
 NOT_RUNNABLE = 127
+NGINX_MODE = 0o644
 # How long this run waits for a job of systemd. The job stays queued when
 # the wait ends. A plan that waits longer holds what its caller holds: keel
 # mesh holds the sync lock during an apply, and the next steps add the peers.
@@ -151,6 +153,8 @@ class Effects:
                 return crowdsec.add_bouncer(self.tree.root, action)
             if isinstance(action, SetBouncerMode):
                 return crowdsec.set_mode(self.tree.root, action)
+            if isinstance(action, InstallNginxFile):
+                return self.nginx_file(action)
             if isinstance(action, InstallRuleset):
                 return fwinstall.install(self.tree.root, action)
             if isinstance(action, RecordState):
@@ -293,12 +297,34 @@ class Effects:
             return f"{argv[0]} exited {proc.returncode}: {detail}"
         return None
 
+    def nginx_file(self, action: InstallNginxFile) -> str | None:
+        """Write the file, then nginx -t; a refused file is put back"""
+        path = self.tree.path(action.path)
+        try:
+            with open(path, "rb") as fob:
+                old: bytes | None = fob.read()
+        except FileNotFoundError:
+            old = None
+        self.write(WriteFile(action.path, action.content, NGINX_MODE, None,
+                             action.summary))
+        problem = self.run(("nginx", "-t"))
+        if problem is None:
+            return None
+        if old is None:
+            os.remove(path)
+        else:
+            self.write(WriteFile(action.path, old, NGINX_MODE, None,
+                                 action.summary))
+        return (f"nginx -t refused /{action.path}, which is put back as it"
+                f" was: {problem}")
+
     def write(self, action: WriteFile) -> str | None:
         """Write the file; a missing parent such as /etc/default is created"""
         path = self.tree.path(action.path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, action.mode)
-        with os.fdopen(fd, "w") as fob:
+        binary = isinstance(action.content, bytes)
+        with os.fdopen(fd, "wb" if binary else "w") as fob:
             fob.write(action.content)
         os.chmod(path, action.mode)
         return self.own(path, action.owner)

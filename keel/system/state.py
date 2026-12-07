@@ -22,6 +22,7 @@ from keel.system.appstate import ApplianceState, observe_appliance
 from keel.system.dbstate import DatabaseState, observe_database
 from keel.system.monstate import MonitorState, observe_monitor
 from keel.system.netstate import NetworkState, observe_network
+from keel.system.objectstore import StoreState, observe_store
 from keel.system.accstate import AccessState, observe_access
 from keel.system.ovstate import OverlayState, observe_overlay
 from keel.system.trusted import TrustedState, observe_trusted
@@ -61,7 +62,7 @@ LOCALE_LIST = ("locale", "-a")
 COMMANDS = (
     "useradd", "usermod", "timedatectl", "locale-gen", "localedef", "newaliases",
     "hostnamectl", "hostname", "systemctl", "ifup", "ifdown", "ip",
-    "systemd-run", "monit", "wg", "wg-quick", "cscli", "nft",
+    "systemd-run", "monit", "wg", "wg-quick", "cscli", "nft", "nginx",
 )
 
 
@@ -105,6 +106,7 @@ class SystemState:
     access: AccessState | None = None
     appliance: ApplianceState | None = None
     trusted: TrustedState | None = None
+    store: StoreState | None = None
 
 
 def observe(root: str, doc: dict, start: bool = False,
@@ -165,6 +167,7 @@ def observe(root: str, doc: dict, start: bool = False,
         access=observe_access(root, doc),
         appliance=observe_appliance(root, doc, start, spec),
         trusted=observe_trusted(root),
+        store=observe_store(root, doc, live),
     )
 
 

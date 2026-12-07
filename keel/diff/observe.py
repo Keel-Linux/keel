@@ -9,6 +9,7 @@ from keel.diff.compare import LISTEN_FIELD, compare
 from keel.diff.filesync import filesync_fields
 from keel.diff.handshakes import handshake_fields, mtu_fields
 from keel.diff.report import DRIFT, Comparison, FieldDiff
+from keel.diff.store import object_store_fields
 from keel.inspect import ROOT_DEFAULT, inspect_root
 from keel.inspect.tree import Tree
 from keel.inspect.units import read_units
@@ -27,7 +28,8 @@ def diff_root(declared: dict, root: str = ROOT_DEFAULT) -> Comparison:
     The overlays and Monit's derived file last: they are compared with
     systemd and with what apply renders, not with what inspect writes;
     on the live system, each peer's WireGuard handshake (keel#117), and
-    the file replication's counters (0050's amendment).
+    the file replication's counters (0050's amendment), and the files
+    of the object store (0103).
     """
     found = compare(declared, inspect_root(root))
     fields = _listen_socket_note(found.fields, declared, root)
@@ -38,6 +40,7 @@ def diff_root(declared: dict, root: str = ROOT_DEFAULT) -> Comparison:
         + trusted_fields(declared, root)
         + mtu_fields(declared, root, root == ROOT_DEFAULT)
         + filesync_fields(declared, root, root == ROOT_DEFAULT)
+        + object_store_fields(declared, root, root == ROOT_DEFAULT)
         + first_boot_fields(root)))
 
 

@@ -11,6 +11,7 @@ from keel.system.hosts import plan_hosts
 from keel.system.locale import plan_locale
 from keel.system.monitor import plan_monitor
 from keel.system.network import DEFAULT_WINDOW, plan_network
+from keel.system.objectstore import plan_object_store
 from keel.system.overlay import plan_overlay
 from keel.system.security import plan_security
 from keel.system.state import SystemState
@@ -27,7 +28,8 @@ def plan(
 ) -> Plan:
     """Steps: instance, users, locale, security, tls, database, monitor,
     the appliance's overlays and Monit file (decision 0041), its firewall
-    where the spec enables it, the access network (decision 0098), network
+    where the spec enables it, the access network (decision 0098), network,
+    the overlay, and the object store (decision 0103)
 
     The database after the cheap fields because it is the only phase
     that restarts a database server and the only one that can lose data,
@@ -81,6 +83,8 @@ def plan(
     steps += uplink
     steps += plan_overlay(state.overlay, state.live, state.available,
                           network_window, skip_network, moves(uplink))
+    # Garage binds to the mesh address, so after the overlay (0103)
+    steps += plan_object_store(state.store, state.live, state.available)
     return Plan(tuple(steps))
 
 
