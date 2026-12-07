@@ -1136,7 +1136,12 @@ etcd keys that any election engine can read, keel's pair code or another
 engine.
 
 **Who observes.** A Keel Core node in `cloud_advanced` that is no member
-of a pair (no `appliance.vip`):
+of a pair (no `appliance.vip`). The spec declares it with
+`installation.role` ([docs/spec.md](spec.md)): `witness` (an etcd voter
+that also observes) or `observer` (no etcd member), and `keel spec apply
+--system` marks the node and enables `keel-observer.service`. The role,
+not the order of the mark and the join, makes it a voter or a client.
+On a node with no role, by hand:
 
 - the witness of 0057, an etcd voter: `keel mesh observer enable` after
   it is in etcd;

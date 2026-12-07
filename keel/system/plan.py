@@ -11,6 +11,7 @@ from keel.system.hosts import plan_hosts
 from keel.system.locale import plan_locale
 from keel.system.monitor import plan_monitor
 from keel.system.network import DEFAULT_WINDOW, plan_network
+from keel.system.observerrole import plan_observer
 from keel.system.overlay import plan_overlay
 from keel.system.security import plan_security
 from keel.system.state import SystemState
@@ -73,6 +74,10 @@ def plan(
     if state.trusted is not None:
         steps += plan_trusted(doc, state.trusted, state.live,
                               state.available)
+    # the observer of the pairs that the spec declares (0045, section 11)
+    if state.observer is not None:
+        steps += plan_observer(doc, state.observer, state.live,
+                               state.available)
     uplink = plan_network(doc.get("network") or {}, state.network,
                           state.live, state.available, network_window,
                           skip_network or skip_uplink,

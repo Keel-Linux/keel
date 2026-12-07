@@ -1,3 +1,21 @@
+keel (0.23.145) unstable; urgency=medium
+
+  * The observer role in the spec (decision 0045, section 11, point 2;
+    0101, point 3): installation.role, witness (the etcd voter that also
+    observes the pairs; in production the tie-breaker: an etcd voter,
+    the observer, later a DNS server) or observer (observes, no etcd
+    member, overlays.etcd disabled). cloud_advanced only, on an appliance
+    whose manifest says witness: true, never with appliance.vip. keel
+    spec apply --system writes the observer mark and enables and starts
+    keel-observer.service; keel diff reports a role whose mark or unit is
+    missing; keel inspect takes the role from the emitted spec. The role,
+    not the order of the mark and the join, makes a node a voter or a
+    client, so an installer can apply the spec before the join and a
+    witness stays a voter. keel mesh observer disable is refused while
+    the spec declares a role.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 16:00:00 +0000
+
 keel (0.23.144) unstable; urgency=medium
 
   * keel#378: the check address of a pair (keel vip serve-check) no

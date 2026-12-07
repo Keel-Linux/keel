@@ -79,6 +79,12 @@ def probe_appliance_sections(tree: Tree) -> tuple[dict, list[Finding]]:
     if mode in INSTALLATION_MODES:
         sections["installation"] = {"mode": mode}
         findings.append(inferred("installation.mode", mode, where))
+        role = (emitted.get("installation") or {}).get("role")
+        if role is not None:
+            # the witness or an observer (0045, section 11): chosen at
+            # installation; the mark says only that it observes
+            sections["installation"]["role"] = role
+            findings.append(inferred("installation.role", role, where))
     else:
         findings.append(missing("installation.mode", (
             "a machine's units do not say which mode chose them, and no"
