@@ -532,6 +532,8 @@ class Controller:
         self.clock = clock
         self.exchange = exchange
         self.renewed: dict[str, float] = {}
+        # the lease each time in `renewed` was a renewal of (keel#386)
+        self.renewed_lease: dict[str, str] = {}
         self.tried: dict[str, float] = {}
         # when each lease seen alive was due to expire, and when each
         # was first seen gone, on this process's clock
@@ -609,7 +611,13 @@ class Controller:
         28 s), the calls to etcd and to the root half that open a turn
         took 7 s more, and the other member had claimed before the mark.
         Only a mark is set here; the turn's own checks follow"""
+        leases = {one.vip: one.lease for one in self.ops.held()
+                  if one.lease}
         for vip, base in list(self.renewed.items()):
+            # a time of an older claim's lease is no doubt of the claim
+            # held now, which this controller has not renewed yet
+            if leases.get(vip) != self.renewed_lease.get(vip):
+                continue
             if vip not in self.doubted and self.clock() - base >= DOUBT:
                 self.mark(vip, True)
 
@@ -674,6 +682,7 @@ class Controller:
             self.ops.drop(held.vip, True, "its lease is gone", held.lease)
             return False
         self.renewed[held.vip] = sent
+        self.renewed_lease[held.vip] = held.lease
         return True
 
     def following(self) -> None:
@@ -870,6 +879,7 @@ class Controller:
         else:
             self.ops.hold(made[0].raw, made[1], expired)
         self.renewed[vip] = made[2]
+        self.renewed_lease[vip] = made[1]
         self.tried[vip] = made[2]
         said = TAKE_BACK_SAID.format(wait=TAKE_BACK) if taken_back else \
             EXPIRED_SAID if expired else ""

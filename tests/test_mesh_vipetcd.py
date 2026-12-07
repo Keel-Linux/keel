@@ -487,6 +487,31 @@ class TestTheController(WithEtcd):
         self.assertTrue(vipstate.unconfirmed(root, VIP))
         self.assertEqual(events[0], "doubt True", events)
 
+    def test_a_new_claim_is_not_doubted_on_an_older_claim_s_renewal(self):
+        """keel#386, CI (postgres, case c): the time of the last confirmed
+        renewal of an older claim (a planned move away and back) is no
+        doubt of the new claim, whose lease this controller has not
+        renewed yet: the writes after the move waited for a false doubt"""
+        root = self.all[0].root
+        self.promote(0)
+        self.sleep(vipetcd.RENEW)
+        self.turn(0)
+        self.promote(1)
+        self.run_for(3)
+        self.sleep(vipetcd.DOUBT + 1)
+        marks: list[bool] = []
+        real = vipetcd.Ops.doubt
+
+        def doubt(ops, vip, on, *args, **kwargs):
+            marks.append(on)
+            return real(ops, vip, on, *args, **kwargs)
+        with mock.patch.object(vipetcd.Ops, "doubt", autospec=True,
+                               side_effect=doubt):
+            self.promote(0)
+            self.turn(0)
+        self.assertNotIn(True, marks)
+        self.assertFalse(vipstate.unconfirmed(root, VIP))
+
     def test_a_mark_left_by_an_earlier_controller_goes_at_a_renewal(self):
         root = self.all[0].root
         self.promote(0)
