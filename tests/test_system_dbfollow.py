@@ -796,6 +796,18 @@ class TestTheReplica(FollowTestCase):
         self.assertLess(durable,
                         server.sent.index("SET GLOBAL read_only = OFF;\n"))
 
+    def test_a_replica_s_drain_does_not_sync_each_event_it_applies(self):
+        """keel#387: sync_binlog 1 goes in the client of read_only OFF,
+        after the drain (dbreadonly.promote's before_writes)"""
+        self.pair_nodes()
+        with mock.patch.object(dbfollow.dbreadonly, "promote",
+                               return_value=None) as promote:
+            found = self.follow(0, Server(replicating_from=address(1),
+                                          read_only="ON"))
+        self.assertIsNone(found.problem, found.lines)
+        self.assertEqual(promote.call_args.kwargs["before_writes"],
+                         mariadb.HOLDER_DURABLE)
+
     def test_the_replica_does_not_sync_its_binary_log_each_apply(self):
         """keel#387: the replica's apply with sync_binlog 1 lagged 401 s"""
         self.pair_nodes()

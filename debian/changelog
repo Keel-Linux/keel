@@ -6,7 +6,9 @@ keel (0.23.147) unstable; urgency=medium
     these two lines gets them at the next apply, and the running server
     takes them with SET GLOBAL, with no restart. sync_binlog 1 is for the
     node that takes writes: keel database follow sets it on the holder
-    before it takes a write, and sets 0 on a replica that replicates (its
+    in the client of read_only OFF, after the drain (set before it, each
+    event the drain applied synced the binary log), and sets 0 on a
+    replica that replicates (its
     serial apply with 1 lagged 401 s in the real test); keel database
     watch sets the value of the role at each run, so a pair of an older
     keel gets it within 30 s of the package upgrade. An old primary that a

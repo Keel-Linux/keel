@@ -643,15 +643,13 @@ def _primary(root: str, state: DatabaseState, found: Followed,
     if replicating and lags():
         return True
     # keel#387: the binary log synced at each commit before the server
-    # takes a write, so a crash never leaves InnoDB ahead of it
-    problem = _send(runner, mariadb.HOLDER_DURABLE)
-    if problem:
-        found.fail(f"sync_binlog 1 could not be set before the server takes"
-                   f" writes: {problem}")
-        return True
+    # takes a write, so a crash never leaves InnoDB ahead of it. Sent in
+    # the client of read_only OFF, after the drain: set before it, each
+    # event the drain applied synced the binary log
     if replicating:
         problem = dbreadonly.promote(root, PromoteReplica(DRAIN_TIMEOUT),
-                                     runner)
+                                     runner,
+                                     before_writes=mariadb.HOLDER_DURABLE)
         if problem:
             found.fail(problem)
             return True
@@ -662,6 +660,13 @@ def _primary(root: str, state: DatabaseState, found: Followed,
             found.say(NO_REPLICA.format(wait=REPLICA_WAIT))
         if not proven():
             return False
+        # nothing replicates here, so nothing is applied: a client of
+        # its own, just before read_only OFF
+        problem = _send(runner, mariadb.HOLDER_DURABLE)
+        if problem:
+            found.fail(f"sync_binlog 1 could not be set before the server"
+                       f" takes writes: {problem}")
+            return True
         statements = mariadb.set_read_only(False)
         problem = _send(runner, statements.text)
         if problem:
