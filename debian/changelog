@@ -40,6 +40,11 @@ keel (0.23.150) unstable; urgency=medium
     observer; when keel stops Debian's cluster 17/main for Patroni, it
     also stops its WAL archive pg_receivewal@17-main, which otherwise
     streamed from Patroni's server on the same port.
+  * Patroni's etcd hosts start with the copy's own gateway, then the
+    gateways of its centre. Patroni reads etcd's version from the first
+    host only when it starts and exits when it does not answer, so b1
+    did not start alone after the loss of centre A (real test of
+    2026-12-07).
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 16:00:00 +0000
 
