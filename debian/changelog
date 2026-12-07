@@ -26,6 +26,11 @@ keel (0.23.129) unstable; urgency=medium
     user keel-patroni-<scope> and its role, Patroni's client certificate
     without a common name, and the etcd voter set of the 2-centre layout
     (one voter per centre). The watchdog runs in mode automatic.
+  * From the real test: Patroni keeps to the gateway listeners
+    (use_proxies); keel's drop-in restarts Patroni after a failure (the
+    Debian unit does not); each copy binds the VIP before it carries it;
+    a copy whose Patroni does not answer gives up the VIP when another
+    copy leads; the commit alert needs two runs in a row.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
 
