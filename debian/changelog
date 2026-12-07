@@ -1,11 +1,74 @@
-keel (0.23.144) unstable; urgency=medium
+keel (0.23.149) unstable; urgency=medium
 
   * keel#352: the unit tests run in CI as 3 shards (tests/shard.py),
     each with its coverage data; the job "tests" combines them and keeps
-    the gate at 95 percent. pyproject.toml sets relative_files for
-    coverage, so the data of the shards combine. No change to keel.
+    the gate at 95 percent. It runs always and fails unless every shard
+    passed: Forgejo reports a skipped job as a success, so a red shard
+    must not skip the required check. pyproject.toml sets relative_files
+    for coverage, so the data of the shards combine. No change to keel.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 17:30:00 +0000
+
+keel (0.23.148) unstable; urgency=medium
+
+  * Decision 0101, item 3: the Patroni path for a PostgreSQL database,
+    selected per database by database.server.replication.manager:
+    patroni (default keel: the present pair code stays as it is). keel
+    validates the declared cluster (3 copies, 2 or 3 centres), writes
+    /etc/patroni/<scope>.yml from the spec and starts patroni@<scope>:
+    quorum commit with synchronous_mode_strict, synchronous_node_count 2
+    with two centres and 1 with three, failover_priority 2 in the primary
+    centre, WAL segments of 1 MB (the first write after a move, item 1),
+    the replication line from ::1 in pg_hba, and the watchdog (softdog)
+    on a VM only. keel's own converge, follow and watch stay off such a
+    server.
+  * Patroni's on_role_change callback writes the role under
+    /run/keel/patroni; keel-patroni-role.path runs keel database
+    patroni-role as root: the role file, and the VIP carried by the
+    leader or routed to it. keel database watch does the same every
+    30 s and alerts through the monitor's channels when commits wait for
+    one centre only, again each hour while it lasts, and when it ends.
+  * etcd serves its JSON gateway, which Patroni needs, on a listener of
+    its own (port 2378) on a node that declares a Patroni database.
+    etcd refuses a gateway request with a client certificate that has a
+    common name, so only a password user (keel-patroni-<scope>) acts
+    through it.
+  * Not made by keel yet, and made by hand in the real test: the etcd
+    user keel-patroni-<scope> and its role, Patroni's client certificate
+    without a common name, and the etcd voter set of the 2-centre layout
+    (one voter per centre). The watchdog runs in mode automatic.
+  * From the real test: Patroni keeps to the gateway listeners
+    (use_proxies); keel's drop-in restarts Patroni after a failure (the
+    Debian unit does not); each copy binds the VIP before it carries it;
+    a copy whose Patroni does not answer gives up the VIP when another
+    copy leads; the commit alert needs two runs in a row.
+  * Two centres (0101 point 3, amended 2026-12-07): synchronous_mode
+    true, synchronous_node_count 2, not strict. Every acknowledged write
+    is on all 3 copies while they are up; when copies are out the leader
+    waits for those left, and commits alone when none is left, so the
+    loss of a whole centre moves with no wait. keel alerts "commits in
+    one centre only". Three centres keep the strict quorum.
+  * apply plans only what differs (the directories, the tmpfiles and
+    watchdog files, softdog), and refuses to stop Debian's cluster
+    17/main while it holds a database beyond the three of initdb.
+  * Not done yet: Patroni's REST API (port 8008) has no allowlist and no
+    authentication, so a mesh peer can change its configuration; and
+    keel's firewall (0097) is not opened for 8008, 5432 and 2378
+    between the copies.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
+
+keel (0.23.142) unstable; urgency=medium
+
+  * The Monit check of keel's firewall table runs `keel firewall check`
+    through systemd-run (a transient unit, root with every capability).
+    Debian's monit.service keeps only CAP_DAC_READ_SEARCH, CAP_NET_RAW and
+    CAP_SYS_PTRACE, so under Monit `nft -c` failed with "Operation not
+    permitted" and Monit restarted keel-firewall.service on a node whose
+    table was right. Seen in the real test of keel#389 (0.23.138), which
+    made the checks of a pair node live.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 16:00:00 +0000
 
 keel (0.23.138) unstable; urgency=medium
 
