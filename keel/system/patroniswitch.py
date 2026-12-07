@@ -10,11 +10,15 @@ way on a Patroni copy:
 - **keel database promote** asks this copy's Patroni, at the copy's own
   address (its REST API listens there, and the allowlist lets the
   copies in, keel.system.patroniconf): POST /switchover with the leader
-  and this copy as the candidate; with `--old-primary-gone`, POST
-  /failover with this copy as the candidate, which Patroni takes when no
-  healthy leader is left. Patroni refuses a candidate that is behind or
-  not synchronous, so no acknowledged write is lost by the move. The
-  same call is the move of the service checks of decision 0045,
+  and this copy as the candidate. Patroni 4.0.7 refuses a switchover to
+  a candidate that is not synchronous (api.py, is_failover_possible).
+  With `--old-primary-gone`, POST /failover with this copy as the
+  candidate, which Patroni takes when no healthy leader is left. Patroni
+  promotes a named failover candidate even when it is not synchronous
+  (ha.py, manual_failover_process_no_leader), so keel asks only for a
+  copy that /cluster names a synchronous standby: such a copy holds each
+  acknowledged write. For another copy, keel refuses, and the operator
+  decides with patronictl. The same call is the move of the service checks of decision 0045,
   section 11, once their trigger exists (keel issue 391).
 - **The check address** (0045, section 10 A, keel.system.primarycheck)
   answers 200 only while all of these are true: /var/lib/keel/role says
@@ -36,7 +40,13 @@ from keel.mesh import vipnet
 from keel.network import wireguard
 from keel.system import dbpair
 from keel.system import patroniconf as conf
-from keel.system.patronirole import LEADER_ROLES, Fetch, fetch, leader_of
+from keel.system.patronirole import (
+    LEADER_ROLES,
+    SYNC_ROLES,
+    Fetch,
+    fetch,
+    leader_of,
+)
 
 TIMEOUT = 30
 Post = Callable[[str, dict], tuple[int, str]]
@@ -70,12 +80,19 @@ def promote(patroni: dict, gone: bool, ask: Fetch = fetch,
             send: Post = post) -> str | None:
     """This copy made the leader through its Patroni; why not, or None"""
     name = str(patroni["name"])
+    found = ask(_url(patroni, "cluster"))
+    if found is None:
+        return "Patroni's REST API does not answer here"
     if gone:
+        own = next((one for one in found.get("members") or []
+                    if str(one.get("name")) == name), {})
+        if str(own.get("role")) not in SYNC_ROLES:
+            return (f"{name} is not a synchronous standby now"
+                    f" ({own.get('role') or 'not a member'}): it can lack"
+                    " acknowledged writes, so keel asks for no failover to"
+                    " it; patronictl failover decides by hand")
         body, path = {"candidate": name}, "failover"
     else:
-        found = ask(_url(patroni, "cluster"))
-        if found is None:
-            return "Patroni's REST API does not answer here"
         leader = leader_of(found)
         if leader is None:
             return ("Patroni names no leader: a switchover needs one; with"

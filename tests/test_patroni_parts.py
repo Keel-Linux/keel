@@ -26,7 +26,7 @@ from keel.mesh.etcdclient import Client, Tls
 from keel.mesh.etcdserve import Refusal
 from keel.mesh.etcdstate import StateError
 from keel.system import firewall as fw
-from keel.system.listeners import belongs
+from keel.system.listeners import Listener, belongs, classify, declared_units
 from keel.spec import validate_patroni as vp
 from keel.system import (
     dbpatroni,
@@ -231,6 +231,53 @@ class TestFirewallBetweenCopies(FirewallCase):
         opened = fw.opened_ports(ruleset, node("a2", "enabled"))
         for port in (5432, 8008, 2378):
             self.assertIn((port, "tcp"), opened)
+
+    def test_a_mesh_port_5432_opens_to_the_copies_only(self):
+        """The postgresql manifest declares 5432 a mesh port: with
+        Patroni, no rule opens it to each mesh peer"""
+        self.edit("overlays", "etcd", "port: 2379", "port: 5432")
+        text = self.ruleset(Patroni((A1, A2, B1), (), False)).text
+        wg = [line for line in text.splitlines()
+              if "5432" in line and 'iifname "wg0"' in line]
+        self.assertTrue(wg)
+        self.assertTrue(all("saddr" in line for line in wg), wg)
+        self.assertIn("5432", next(line for line in self.ruleset(
+            None).text.splitlines() if 'iifname "wg0" tcp dport' in line))
+
+    def test_the_server_on_the_vip_belongs_to_the_overlay(self):
+        """Patroni's server listens on the VIP too: rule B takes it as
+        an overlay address"""
+        doc = node("a1")
+        doc["network"]["overlay"]["wireguard"]["address"] = f"{A1}/64"
+        _, addresses = fw.mesh_context(doc, self.resolved())
+        self.assertIn(VIP, addresses)
+        self.assertIn(A1, addresses)
+
+    def test_rule_b_takes_patroni_s_sockets_as_declared_and_opened(self):
+        self.edit("overlays", "etcd", "port: 2379", "port: 5432")
+        doc = node("a2", "enabled")
+        doc["network"]["overlay"]["wireguard"].update(
+            {"address": f"{A2}/64", "interface": "wg0"})
+        resolved = self.resolved()
+        ruleset = render(resolved, ADVANCED, WG,
+                         patroni=fw.patroni_of(doc))
+        mesh, addresses = fw.mesh_context(doc, resolved)
+        listeners = tuple(
+            Listener("tcp", address, None, port, (7,), (), (unit,))
+            for address in (A2, VIP)
+            for port, unit in ((5432, "patroni@main.service"),
+                               (8008, "patroni@main.service"),
+                               (2378, "etcd.service")))
+        found = classify(
+            listeners, fw.units_of(doc, declared_units(resolved, ADVANCED)),
+            ssh=(), allow=frozenset(), opened=fw.opened_ports(ruleset, doc),
+            overlay=("wg0", 51820), mesh=mesh, overlay_addresses=addresses)
+        self.assertEqual(found.undeclared, ())
+        self.assertEqual(found.closed, ())
+
+    def resolved(self):
+        catalog = Catalog(self.root)
+        return resolve(catalog, catalog.read(APPLIANCE, "core"))[0]
 
     def test_no_patroni_no_rule(self):
         self.assertNotIn("8008", self.ruleset(None).text)
@@ -458,6 +505,36 @@ class TestPatroniCertificate(unittest.TestCase):
                 lambda *args: self.sign(etcdpki.request(other), A1, "main"),
                 owner=lambda *paths: None)
 
+    def test_a_grant_that_is_not_this_copy_s_is_refused(self):
+        def ensure(sign):
+            return patronicert.ensure(
+                self.node, mapping("a1"), "s3cret",
+                datetime.now(timezone.utc), sign, owner=lambda *paths: None)
+        with self.assertRaisesRegex(StateError, "does not name this copy"):
+            ensure(lambda csr, *args: self.sign(csr, B1, "main"))
+        with self.assertRaisesRegex(StateError, "common name"):
+            ensure(lambda csr, *args: etcdstate.observer_grant(
+                self.holder, csr, A1))
+        other = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", other])
+        etcdstate.make_root(other, MESH, HOLDER)
+        with self.assertRaisesRegex(StateError, "root signed"):
+            ensure(lambda csr, *args: etcdstate.Grant(
+                etcdstate.patroni_grant(other, csr, A1, "main").certificate,
+                (), etcdstate.read(self.holder, etcdstate.ROOT_CERT)))
+
+    def test_postgres_owns_the_files_where_it_exists(self):
+        import pwd
+        with mock.patch.object(pwd, "getpwnam", side_effect=KeyError), \
+                mock.patch("os.chown") as chown:
+            patronicert._postgres("/x")
+        chown.assert_not_called()
+        with mock.patch.object(pwd, "getpwnam",
+                               return_value=mock.Mock(pw_uid=5, pw_gid=6)), \
+                mock.patch("os.chown") as chown:
+            patronicert._postgres("/x", "/y")
+        self.assertEqual(chown.call_count, 2)
+
     def test_patroni_reads_the_root_beside_its_certificate(self):
         conf = rendered()["etcd3"]
         self.assertEqual(conf["cacert"], f"/{patroniconf.CLIENT_DIR}/ca.crt")
@@ -465,22 +542,21 @@ class TestPatroniCertificate(unittest.TestCase):
 
 class TestPatroniPlanAsksTheCertificate(unittest.TestCase):
     def test_a_missing_certificate_is_asked_not_refused(self):
-        if True:
-            base = dbpatroni.PatroniState(
-                patroni=mapping("a1"), listen=(A1,), installed=True,
-                container=True, current=None, drop_in=None, main_start=None,
-                enabled=False, cert_present=False,
-                replication_password="r", etcd_password="e")
-            steps = dbpatroni.plan_patroni(base, "/spec.yaml")
-            actions = steps[0].actions
-            self.assertFalse(any(isinstance(one, Refuse) for one in actions))
-            asked = [one for one in actions
-                     if isinstance(one, EnsurePatroniCert)]
-            self.assertEqual(asked, [EnsurePatroniCert("main", "/spec.yaml")])
-            # before the file of Patroni, which names the certificate
-            self.assertLess(actions.index(asked[0]), next(
-                index for index, one in enumerate(actions)
-                if "patroni/main.yml" in getattr(one, "path", "")))
+        base = dbpatroni.PatroniState(
+            patroni=mapping("a1"), listen=(A1,), installed=True,
+            container=True, current=None, drop_in=None, main_start=None,
+            enabled=False, cert_present=False,
+            replication_password="r", etcd_password="e")
+        steps = dbpatroni.plan_patroni(base, "/spec.yaml")
+        actions = steps[0].actions
+        self.assertFalse(any(isinstance(one, Refuse) for one in actions))
+        asked = [one for one in actions
+                 if isinstance(one, EnsurePatroniCert)]
+        self.assertEqual(asked, [EnsurePatroniCert("main", "/spec.yaml")])
+        # before the file of Patroni, which names the certificate
+        self.assertLess(actions.index(asked[0]), next(
+            index for index, one in enumerate(actions)
+            if "patroni/main.yml" in getattr(one, "path", "")))
 
 
 class TestTheHolderSignsForACopy(unittest.TestCase):
@@ -581,6 +657,14 @@ class TestSwitchoverThroughPatroni(unittest.TestCase):
             f"http://[{B1}]:{patroniconf.REST_PORT}/failover",
             {"candidate": "b1"})])
 
+    def test_no_failover_to_a_copy_that_is_not_synchronous(self):
+        found = cluster("nobody")
+        found["members"][2]["role"] = "replica"
+        said = patroniswitch.promote(mapping("b1"), True, lambda url: found,
+                                     self.post)
+        self.assertIn("not a synchronous standby", said)
+        self.assertEqual(self.posted, [])
+
     def test_no_switchover_to_the_leader_or_without_a_leader(self):
         self.assertIn("leads already", patroniswitch.promote(
             mapping("a1"), False, lambda url: cluster("a1"), self.post))
@@ -654,3 +738,110 @@ class TestCheckAddressOfACopy(unittest.TestCase):
             found = primarycheck.examine(self.root, "/s.yaml")
         self.assertTrue(found.ok)
         asked.assert_called_once()
+
+
+class TestTheEdges(unittest.TestCase):
+    """The paths that reach the network or the members' channel, with
+    those faked"""
+
+    def test_post_sends_json_and_reads_a_refusal(self):
+        import io
+        import urllib.error
+        sent = []
+
+        class Answer(io.BytesIO):
+            status = 200
+
+        def urlopen(request, timeout):
+            sent.append((request.full_url, request.data, request.method))
+            return Answer(b"Successfully switched over")
+        with mock.patch("urllib.request.urlopen", urlopen):
+            self.assertEqual(patroniswitch.post(
+                f"http://[{A1}]:8008/switchover", {"leader": "a1"}),
+                (200, "Successfully switched over"))
+        self.assertEqual(sent, [(f"http://[{A1}]:8008/switchover",
+                                 b'{"leader": "a1"}', "POST")])
+
+        def refused(request, timeout):
+            raise urllib.error.HTTPError(request.full_url, 412, "no", {},
+                                         io.BytesIO(b"not healthy"))
+        with mock.patch("urllib.request.urlopen", refused):
+            self.assertEqual(patroniswitch.post(
+                f"http://[{A1}]:8008/failover", {}), (412, "not healthy"))
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=OSError("refused")):
+            self.assertEqual(patroniswitch.post(
+                f"http://[{A1}]:8008/failover", {})[0], 0)
+        self.assertEqual(patroniswitch.post("file:///etc/passwd", {})[0], 0)
+
+    def test_a_copy_asks_the_holder_over_the_members_channel(self):
+        from keel.mesh import etcd as etcd_
+        member = mock.Mock(root=tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", member.root])
+        with mock.patch.object(etcd_, "own_key", return_value="K"), \
+                mock.patch.object(etcdstate, "holder",
+                                  return_value=HOLDER), \
+                mock.patch.object(etcd_, "said",
+                                  return_value=b"{}") as said, \
+                mock.patch("keel.mesh.etcdmsg.loaded",
+                           return_value={"grant": {}}), \
+                mock.patch("keel.mesh.etcdmsg.grant",
+                           return_value=mock.sentinel.grant):
+            found = patronicert.asked(member, "CSR", A1, (A1, A2, B1),
+                                      "main", "s3cret")
+        self.assertIs(found, mock.sentinel.grant)
+        body = said.call_args.args[3]
+        self.assertEqual(said.call_args.args[2], HOLDER)
+        self.assertEqual((body["kind"], body["scope"], body["copies"],
+                          body["password"]),
+                         ("patroni", "main", [A1, A2, B1], "s3cret"))
+        with mock.patch.object(etcd_, "own_key", return_value="K"), \
+                mock.patch.object(etcdstate, "holder", return_value=None), \
+                mock.patch("keel.system.dbtls._learned", return_value=None):
+            with self.assertRaises(StateError):
+                patronicert.asked(member, "CSR", A1, (A1,), "main", "x")
+
+    def test_the_holder_s_refusals(self):
+        from keel.mesh.etcdclient import EtcdError
+        message = mock.Mock(body={"csr": None, "scope": "main",
+                                  "copies": [A1], "password": "p"},
+                            sender=TestTheHolderSignsForACopy.KEY)
+        for error, status in ((StateError("bound"), 403),
+                              (EtcdError("down"), 503)):
+            with mock.patch.object(etcdserve, "claimed",
+                                   return_value=message.sender), \
+                    mock.patch.object(etcdserve.etcdmsg, "csr",
+                                      return_value="CSR"), \
+                    mock.patch.object(etcdserve, "patroni_signed",
+                                      side_effect=error):
+                with self.assertRaises(Refusal) as found:
+                    etcdserve.patroni_issued(mock.Mock(), message, A1,
+                                             message.sender)
+            self.assertEqual(found.exception.status, status)
+
+    def test_the_effect_reads_the_password_and_says_what_it_did(self):
+        from keel.system.effects import Effects
+        with tempfile.TemporaryDirectory() as root:
+            effects = Effects(root)
+            with mock.patch("keel.mesh.node.Node") as made, \
+                    mock.patch("keel.spec.secretstore.resolve_secret",
+                               return_value="s3cret"), \
+                    mock.patch.object(patronicert, "ensure",
+                                      return_value="done") as ensure:
+                made.return_value.document.return_value = node("a1")
+                self.assertIsNone(effects.patroni_cert(
+                    EnsurePatroniCert("main", "/s.yaml")))
+                self.assertEqual(ensure.call_args.args[2], "s3cret")
+                ensure.side_effect = StateError("no holder")
+                self.assertEqual(effects.patroni_cert(
+                    EnsurePatroniCert("main", "/s.yaml")), "no holder")
+
+    def test_a_dry_run_of_promote_asks_nothing(self):
+        from keel import commands
+        args = types.SimpleNamespace(spec="/s.yaml", root="/",
+                                     dry_run=True, old_primary_gone=True)
+        with mock.patch.object(commands, "read_spec",
+                               return_value=(node("a2"), 0)), \
+                mock.patch.object(patroniswitch, "promote") as promote:
+            self.assertEqual(commands.database_promote(args), 0)
+        promote.assert_not_called()

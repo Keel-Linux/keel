@@ -219,6 +219,11 @@ def render(resolved: Resolved, states: dict, wireguard: dict | None,
                          " no network.overlay.wireguard")
         mesh = {}
     opened_mesh = sorted({port for ports in mesh.values() for port in ports})
+    if patroni is not None:
+        # a Patroni server is for its copies and clients alone, never
+        # for each mesh peer (keel issue 391): _patroni opens it
+        opened_mesh = [port for port in opened_mesh
+                       if port != (PATRONI_PORTS[0], "tcp")]
     always = [rule for rule in ALWAYS
               if state == ENFORCE or rule != INVALID]
     rules = always + _access_rules(access, sorted(opened_access))

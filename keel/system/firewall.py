@@ -364,12 +364,17 @@ def mesh_context(doc: dict, resolved: Resolved
     mesh = frozenset(port for ports in by_process.values()
                      for port in ports)
     addresses = set(overlay_addresses(doc))
-    vip = (doc.get("appliance") or {}).get("vip")
-    try:
-        if vip:
-            addresses.add(str(ipaddress.ip_interface(str(vip)).ip))
-    except ValueError:
-        pass
+    from keel.spec.validate_patroni import declared_patroni
+    # the VIP of a pair, or the VIP that the leader of a Patroni cluster
+    # carries and its server listens on (keel issue 391)
+    vips = [(doc.get("appliance") or {}).get("vip"),
+            (declared_patroni(doc) or {}).get("vip")]
+    for vip in vips:
+        try:
+            if vip:
+                addresses.add(str(ipaddress.ip_interface(str(vip)).ip))
+        except ValueError:
+            pass
     return mesh, frozenset(addresses)
 
 
