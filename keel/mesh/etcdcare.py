@@ -317,6 +317,8 @@ def status(etcd: Etcd, live: bool = True) -> list[str]:
         mode = (doc.get("installation") or {}).get("mode", "not declared")
         return [f"etcd: not on this node (installation.mode {mode}; etcd"
                 " runs on cloud advanced members only)"]
+    if formed is None and _client(etcd):
+        return client_status(etcd, live)
     notes = certificates(etcd)
     if formed is None:
         found = known_ready(etcd)
@@ -354,6 +356,8 @@ def report(etcd: Etcd, live: bool = True) -> dict:
         return {**found, "state": "error", "why": str(e)}
     if not ready(doc):
         return found
+    if formed is None and _client(etcd):
+        return client_report(etcd, live)
     if formed is None:
         return {**found, "state": "not_formed",
                 "ready_known": len(known_ready(etcd))}
@@ -383,6 +387,63 @@ def report(etcd: Etcd, live: bool = True) -> dict:
             "healthy_voters": sum(1 for one in voters if one["healthy"]),
             "members": members,
             "leader": leader.name if leader and len(leaders) == 1 else None}
+
+
+def _client(etcd: Etcd) -> bool:
+    from keel.mesh import observer
+    return observer.client_only(etcd.root, etcd.node.document())
+
+
+CLIENT = ("etcd: this node is an observer, no etcd member: it reads and"
+          " writes etcd as a client")
+
+
+def _voters(etcd: Etcd, live: bool) -> tuple[list[str], list[tuple[
+        str, bool, str]] | None, str | None]:
+    """The voters an observer knows, their health asked with its own
+    certificate on the live system (None off it), and why etcd could not
+    be asked"""
+    from keel.mesh import observer
+    found = observer.endpoints(etcd.root)
+    if not live:
+        return found, None, None
+    try:
+        client = observer.client(etcd.root)
+    except EtcdError as e:
+        return found, None, str(e)
+    return found, [(one, *client.health(etcdstate.client_url(one)))
+                   for one in found], None
+
+
+def client_status(etcd: Etcd, live: bool) -> list[str]:
+    """What `keel mesh status` says on an observer that is no etcd member
+    (decision 0045, section 11; keel#379): the voters, never 'not
+    formed'"""
+    found, health, why = _voters(etcd, live)
+    lines = [f"{CLIENT} of {len(found)} voter(s)"
+             f"{': ' + ', '.join(found) if found and health is None else ''}"]
+    if why:
+        lines.append(f"etcd: not asked: {why}; keel-observer.service asks"
+                     " the root's holder for the certificate and the voters")
+    for address, healthy, cause in health or ():
+        lines.append(f"  {address}: healthy" if healthy else
+                     f"  {address}: not healthy ({cause or 'no answer'})")
+    return lines
+
+
+def client_report(etcd: Etcd, live: bool) -> dict:
+    """The same facts as data: state `client`"""
+    found, health, why = _voters(etcd, live)
+    members = [{"name": None, "address": one, "voter": True,
+                "healthy": None, "why": None} for one in found]
+    if health is not None:
+        members = [{"name": None, "address": one, "voter": True,
+                    "healthy": healthy, "why": None if healthy else cause}
+                   for one, healthy, cause in health]
+    return {**report_off(), "state": "client", "voters": len(found),
+            "learners": 0, "members": members, "why": why,
+            "healthy_voters": None if health is None else sum(
+                1 for one in members if one["healthy"])}
 
 
 def certificates(etcd: Etcd) -> list[str]:

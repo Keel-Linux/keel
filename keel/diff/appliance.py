@@ -13,10 +13,12 @@ with the default apply converges it to, and said to be not declared.
 """
 
 import ipaddress
+import posixpath
 import shutil
 from dataclasses import replace
 from datetime import datetime, timezone
 
+from keel import version
 from keel.diff.report import (
     DRIFT,
     NOT_COMPARED,
@@ -53,6 +55,8 @@ NO_VIP_CLUSTER = (
     " apply starts nothing before; without etcd, keel vip check"
     " (keel-vip-check.timer) does its work (keel#106)"
 )
+OTHER_KEEL = ("{who} rendered it, and keel {this} renders it otherwise;"
+              " keel spec apply --system with this keel writes it again")
 NO_MONITOR = ("no monitor section: the include is left as an earlier apply"
               " set it")
 RULESET = "the ruleset apply renders from the manifests"
@@ -355,15 +359,28 @@ def monit_fields(declared: dict, resolved, states: dict,
     elif not file.readable and not applied:
         fields = [FieldDiff("derived.monit", DRIFT, RENDERED, None,
                             note=NOT_APPLIED)]
+    elif file.readable and file.text.startswith(monit.HEADER) and \
+            monit.rendered_by(file.text) != version():
+        # keel#252: another keel rendered it (the machine's package, older
+        # or newer than this keel, before an apply of this one): what it
+        # renders is that version's, not drift
+        other = monit.rendered_by(file.text)
+        fields = [FieldDiff("derived.monit", NOT_COMPARED, RENDERED,
+                            DIFFERS, OTHER_KEEL.format(
+                                who=f"keel {other}" if other
+                                else "an older keel", this=version()))]
     else:
         fields = [FieldDiff("derived.monit", DRIFT, RENDERED,
                             DIFFERS if file.readable else None)]
     included = tree.readlink(monit.LINK) == "/" + monit.PATH
-    monitor = declared.get("monitor")
     key = "derived.monit.included"
-    if monitor is None:
+    wanted = monit.wanted_or_none(declared)
+    if declared.get("monitor") is None and \
+            not tree.exists(posixpath.dirname(monit.LINK)):
+        # the default of a node of a pair needs monit installed (keel#389)
+        wanted = None
+    if wanted is None:
         return fields + [FieldDiff(key, NOT_COMPARED, None, included,
                                    NO_MONITOR)]
-    wanted = isinstance(monitor, dict) and monitor.get("enabled") is True
     return fields + [FieldDiff(key, SAME if wanted == included else DRIFT,
                                wanted, included)]

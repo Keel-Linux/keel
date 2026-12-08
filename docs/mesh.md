@@ -1136,7 +1136,12 @@ etcd keys that any election engine can read, keel's pair code or another
 engine.
 
 **Who observes.** A Keel Core node in `cloud_advanced` that is no member
-of a pair (no `appliance.vip`):
+of a pair (no `appliance.vip`). The spec declares it with
+`installation.role` ([docs/spec.md](spec.md)): `witness` (an etcd voter
+that also observes) or `observer` (no etcd member), and `keel spec apply
+--system` marks the node and enables `keel-observer.service`. The role,
+not the order of the mark and the join, makes it a voter or a client.
+On a node with no role, by hand:
 
 - the witness of 0057, an etcd voter: `keel mesh observer enable` after
   it is in etcd;
@@ -1144,7 +1149,9 @@ of a pair (no `appliance.vip`):
   `keel mesh join`. Its join then sends no etcd request, so it is never
   a learner and never a voter, it takes no learner place, and `keel
   mesh etcd form` never enrolls it. It reads and writes as a client of
-  the voters, over the mesh.
+  the voters, over the mesh. `keel mesh status` says so and gives each
+  voter and whether it answers the observer's certificate, never
+  `etcd: not formed` (keel#379).
 
 Until a third site exists, one small machine outside the pair's sites
 is both the witness and the observer: the same node, the same role.
@@ -1404,15 +1411,15 @@ etcd stays without one (keel#161).
 | `public_key` | this node's WireGuard key as `wg show` gives it, or `null` |
 | `members[]` | each peer of the spec: its key, its overlay address (its first IPv6 `/128`), its `allowed_ips`, its endpoint (as WireGuard saw it last, else the spec's, else `null`), `handshake_age` in seconds (`null` with no handshake), and `reachable`: a handshake within the drift bound of `keel diff` (`null` off the live system) |
 | `invites[]` | each pending invite: id, reserved address, port, expiry, `used` (consumed, waiting for its confirmation), and the VIP it carries or `null` |
-| `etcd.state` | `"off"` (this node runs no etcd: not cloud advanced), `"not_formed"`, `"formed"`, `"unreachable"` (this member does not answer; `etcd.why` says why), or `"error"` (its state cannot be read; `etcd.why`) |
-| `etcd.voters`, `etcd.learners`, `etcd.healthy_voters` | counts from the cluster's member list, when `formed` and live; else `null` |
+| `etcd.state` | `"off"` (this node runs no etcd: not cloud advanced), `"not_formed"`, `"formed"`, `"client"` (an observer that is no etcd member: it reads and writes etcd as a client of the voters, "The observers"; `etcd.voters` counts the voters it knows, `etcd.members[]` lists them, and `etcd.healthy_voters` counts those that answer its certificate; `etcd.why` says why etcd could not be asked), `"unreachable"` (this member does not answer; `etcd.why` says why), or `"error"` (its state cannot be read; `etcd.why`) |
+| `etcd.voters`, `etcd.learners`, `etcd.healthy_voters` | counts from the cluster's member list, when `formed` and live; on an observer (`client`), the voters it knows and those that answer; else `null` |
 | `etcd.ready_known` | before etcd forms, how many of the 3 ready members this node knows; else `null` |
 | `etcd.members[]`, `etcd.leader` | each member (name, overlay address, voter or learner, healthy, and why not), and the leader they report (`null` when none or they disagree) |
 | `vip.declared` | this node's `appliance.vip`, or `null` |
 | `vip.proposed` | the VIP the last confirmed join received ("keel mesh join"), else the VIP of a pending invite of this node, else `null` |
 | `vip.role` | `"primary"` when this node holds the declared VIP, `"replica"` when it declares one and does not, `null` without one |
 | `vip.holder` | the overlay address of the node that holds the declared VIP, as this node knows it, or `null` |
-| `ready` | live only, else `null`. `true` when this node is in the mesh, has at least one member, and every member is `reachable`; in cloud advanced also when etcd is `formed` with 3 voters or more, all healthy. The screens wait for it before the next step |
+| `ready` | live only, else `null`. `true` when this node is in the mesh, has at least one member, and every member is `reachable`; in cloud advanced also when etcd is `formed` (or `client`, on an observer) with 3 voters or more, all healthy. The screens wait for it before the next step |
 
 The text forms of `invite` and `status`, without `--json`, stay as above:
 evidence scripts read them.
@@ -1500,6 +1507,18 @@ on the machine. An invite has two processes:
   if it holds any capability. It does TLS 1.3 on the invite's TCP port,
   on every address (IPv6 and IPv4; so a `--port` under 1024 cannot be
   bound), and the checks below.
+
+The listener's unit is bound to the root helper's (`BindsTo=` and
+`After=`): systemd stops the listener when the invite's unit stops, by
+`systemctl stop`, by its `RuntimeMaxSec`, or at the end of the join. The
+helper's own `systemctl stop` of the listener runs in the control group
+that systemd is stopping, and could be killed first: a listener then
+outlived its invite and held the port, and the next invite on that port
+could not bind it. A listener that ends before its invite is used or
+expired is logged as such by the helper (`the listener ended before the
+invite was used or expired; journalctl -u keel-mesh-listen@<id> says
+why`) and the invite as `ended unused before its expiry`, never as
+`expired unused`.
 
 The listener binds the bridge's unix socket, mode 0600, in its own
 RuntimeDirectory, `/run/keel/mesh-listen-<id>`, mode 0700 and its dynamic

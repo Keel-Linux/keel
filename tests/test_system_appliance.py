@@ -10,6 +10,7 @@ subprocess boundary.
 
 import dataclasses
 import os
+import tempfile
 import subprocess
 import unittest
 from os.path import join
@@ -419,6 +420,45 @@ class TestMonit(PlanCase):
         self.assertEqual([a.describe() for a in found], [
             f"unchanged (/{MANIFEST_MONIT}, 5 unit(s) and 3 probe(s) of"
             " core, included)"])
+
+    def cloud(self, mode: str, monitor=None, monit: bool = True):
+        doc = self.doc(OFF, monitor)
+        doc["installation"] = {"mode": mode}
+        root = tempfile.mkdtemp(dir=self.tmpdir)
+        if monit:
+            os.makedirs(os.path.join(root, "etc/monit/conf.d"))
+        steps = plan_appliance(doc, self.state(root=root), True, LIVE)
+        return [action for step in steps for action in step.actions
+                if step.field == "derived.monit"]
+
+    def test_a_cloud_node_with_no_monitor_section_includes_it(self):
+        """keel#389: a commissioned cloud node has no monitor section, and
+        monit never restarted a stopped service of the pair"""
+        for mode in ("cloud_simple", "cloud_advanced"):
+            with self.subTest(mode=mode):
+                found = self.cloud(mode)
+                self.assertIsInstance(found[1], Symlink)
+                self.assertEqual((found[1].path, found[1].target),
+                                 (MONIT_LINK, "/" + MANIFEST_MONIT))
+                self.assertEqual([a.argv for a in found[2:]], [
+                    ("monit", "-t"),
+                    ("systemctl", "try-reload-or-restart",
+                     "monit.service")])
+
+    def test_a_cloud_node_with_the_monitor_off_does_not_include_it(self):
+        found = self.cloud("cloud_advanced", {"enabled": False})
+        self.assertEqual([type(a).__name__ for a in found], ["WriteFile"])
+
+    def test_a_cloud_node_without_monit_makes_no_include(self):
+        found = self.cloud("cloud_simple", monit=False)
+        self.assertEqual(sorted(type(a).__name__ for a in found),
+                         ["Note", "WriteFile"])
+        self.assertTrue(any("monit is not installed" in a.describe()
+                            for a in found))
+
+    def test_a_simple_node_with_no_monitor_section_is_left_as_it_is(self):
+        found = self.cloud("simple")
+        self.assertEqual([type(a).__name__ for a in found], ["WriteFile"])
 
     def test_a_changed_file_that_is_not_included_is_not_reloaded(self):
         found = self.monit(ON, monitor={"enabled": False})

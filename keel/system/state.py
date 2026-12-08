@@ -19,11 +19,13 @@ from keel.inspect import constants as paths
 from keel.inspect.accounts import home_of, passwd_entries
 from keel.inspect.tree import File, Tree
 from keel.system.appstate import ApplianceState, observe_appliance
+from keel.system.dbpatroni import PatroniState, observe_patroni
 from keel.system.dbstate import DatabaseState, observe_database
 from keel.system.monstate import MonitorState, observe_monitor
 from keel.system.netstate import NetworkState, observe_network
 from keel.system.accstate import AccessState, observe_access
 from keel.system.ovstate import OverlayState, observe_overlay
+from keel.system.observerrole import ObserverState, observe_observer
 from keel.system.trusted import TrustedState, observe_trusted
 
 LOCALE_GEN = "etc/locale.gen"
@@ -80,6 +82,7 @@ class SystemState:
     generated: tuple[str, ...] | None
     available: frozenset[str]
     database: DatabaseState | None = None
+    patroni: PatroniState | None = None
     aliases: File | None = None
     cron_apt_config: File | None = None
     hostname: File | None = None
@@ -105,6 +108,7 @@ class SystemState:
     access: AccessState | None = None
     appliance: ApplianceState | None = None
     trusted: TrustedState | None = None
+    observer: ObserverState | None = None
 
 
 def observe(root: str, doc: dict, start: bool = False,
@@ -141,6 +145,7 @@ def observe(root: str, doc: dict, start: bool = False,
             name for name in COMMANDS if shutil.which(name)
         ) if live else frozenset(),
         database=observe_database(root, doc, start, spec),
+        patroni=observe_patroni(root, doc, None if live else True),
         aliases=tree.read(paths.ALIASES),
         cron_apt_config=tree.read(paths.CRON_APT_CONFIG),
         hostname=tree.read(paths.HOSTNAME),
@@ -165,6 +170,7 @@ def observe(root: str, doc: dict, start: bool = False,
         access=observe_access(root, doc),
         appliance=observe_appliance(root, doc, start, spec),
         trusted=observe_trusted(root),
+        observer=observe_observer(root),
     )
 
 

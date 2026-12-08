@@ -19,7 +19,11 @@ overlay on or off adds or removes exactly its checks.
   on the channels of the spec's monitor section.
 - Where keel writes the firewall (decision 0097, every state but off),
   `keel-firewall` runs `keel firewall check`: a table that is absent or
-  is not the file's restarts keel-firewall.service, which loads it.
+  is not the file's restarts keel-firewall.service, which loads it. It
+  runs through systemd-run, because Debian's monit.service keeps no
+  CAP_NET_ADMIN, which nft needs. A command check of a manifest runs
+  under Monit's capabilities too: as root, but with no CAP_DAC_OVERRIDE
+  or CAP_NET_ADMIN.
 
 Names are `keel-unit-<process>` and `keel-check-<check>`: a process and a
 check may share a name (Core's sshd), and Monit refuses two services of
@@ -27,6 +31,7 @@ one name. The file is keel.system's to write and include; nothing here
 reads a file.
 """
 
+import re
 from dataclasses import dataclass
 
 from keel.manifest.constants import DEFAULT_EVERY, DEFAULT_RESTART, NEVER
@@ -37,11 +42,19 @@ from keel.monitor.settings import reminder
 # that exists only while the spec's monitor is enabled (0041, "Resolved")
 PATH = "etc/keel/monit/keel-manifest.conf"
 LINK = "etc/monit/conf.d/keel-manifest.conf"
+# a node of a pair includes the checks with no monitor section (keel#389):
+# keel-init writes none, and monit then never restarted a stopped
+# service of the pair
+PAIR_MODES = ("cloud_simple", "cloud_advanced")
 HEADER = (
     "# written by keel spec apply --system from the appliance manifests\n"
     "# (handbook decisions 0040 and 0041); a change made here is"
     " overwritten"
 )
+# the keel that rendered the file (keel#252): keel diff compares only a
+# file that its own version rendered
+VERSION_LINE = "# rendered by keel {version}"
+VERSION_RE = re.compile(r"^# rendered by keel (\S+)$", re.MULTILINE)
 SYSTEMCTL = "/usr/bin/systemctl"
 INDENT = "    "
 HOLD = "for 2 cycles"
@@ -49,8 +62,13 @@ LOOPBACK = "::1"
 ENABLED = "enabled"
 FIREWALL_SERVICE = "keel-firewall"
 FIREWALL_UNIT = "keel-firewall.service"
-FIREWALL_CHECK = ("/usr/bin/python3", "-B", "-m", "keel", "firewall",
-                  "check")
+# Debian's monit.service keeps only CAP_DAC_READ_SEARCH, CAP_NET_RAW and
+# CAP_SYS_PTRACE, and nft needs CAP_NET_ADMIN: the check runs in a
+# transient unit, as root with every capability, and its exit code and
+# output come back to Monit (--wait --pipe)
+FIREWALL_CHECK = ("/usr/bin/systemd-run", "--quiet", "--wait", "--pipe",
+                  "--collect", "/usr/bin/python3", "-B", "-m", "keel",
+                  "firewall", "check")
 # a character Monit's quoted program string cannot carry inside one
 # argument: it splits the string at spaces and has no escape
 UNQUOTABLE = (" ", "\t", "\n", '"', "'")
@@ -79,7 +97,8 @@ def watched(owned: Owned, states: dict) -> bool:
 def render(resolved: Resolved, states: dict, mesh: str | None,
            notify: tuple[str, ...], cycle: int,
            waiting: dict[str, str] | None = None,
-           firewall: bool = False) -> Rendered:
+           firewall: bool = False,
+           version: str | None = None) -> Rendered:
     """The file, what it watches, and what it could not watch and why
 
     `states` are the spec's overlays; `mesh` the overlay address of
@@ -94,7 +113,11 @@ def render(resolved: Resolved, states: dict, mesh: str | None,
     """
     writer = _Writer(notify, reminder(cycle))
     waiting = waiting or {}
-    blocks, services, notes = [HEADER + "\n"], [], []
+    if version is None:
+        from keel import version as installed
+        version = installed()
+    blocks, services, notes = [HEADER + "\n" + VERSION_LINE.format(
+        version=version) + "\n"], [], []
     processes = {}
     skipped = {}
     for owned in resolved.processes:
@@ -267,3 +290,28 @@ class _Writer:
 
 def _block(head: str, lines: list[str]) -> str:
     return "".join(f"{line}\n" for line in [head, *lines])
+
+
+def wanted_or_none(doc: dict) -> bool | None:
+    """Whether the spec wants the manifest's checks included: the
+    monitor section's `enabled` where there is one; with none, True on
+    a node of a pair (keel#389), else None (the include is left as it
+    is)"""
+    monitor = doc.get("monitor")
+    if monitor is not None:
+        return isinstance(monitor, dict) and monitor.get("enabled") is True
+    mode = (doc.get("installation") or {}).get("mode")
+    return True if mode in PAIR_MODES else None
+
+
+def wanted(doc: dict, included: bool) -> bool:
+    """wanted_or_none, with `included` where the spec does not say"""
+    found = wanted_or_none(doc)
+    return included if found is None else found
+
+
+def rendered_by(text: str | None) -> str | None:
+    """The keel version a file of keel's names; None when it names none
+    (an older keel wrote it, before keel#252)"""
+    found = VERSION_RE.search(text or "")
+    return found.group(1) if found else None

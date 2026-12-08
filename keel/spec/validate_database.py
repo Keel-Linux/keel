@@ -41,10 +41,12 @@ from keel.spec.fields import (
     port_error,
 )
 from keel.spec.origins import mariadb_problem
+from keel.spec.validate_patroni import PATRONI, validate_manager
 from keel.spec.validate_secret import validate_secret
 
 SERVER_KEYS = ("engine", "role", "listen", "replication", "dump")
-REPLICATION_KEYS = ("primary", "allowed_from", "secret")
+REPLICATION_KEYS = ("primary", "allowed_from", "secret", "manager",
+                    "patroni")
 CLIENT_KEYS = ("engine", "primary", "replicas")
 ENDPOINT_KEYS = ("host", "port")
 CLIENT_PRIMARY_KEYS = ("host", "port", "name", "user", "secret")
@@ -165,8 +167,12 @@ def _replication(
         for name in replication
         if name not in REPLICATION_KEYS
     ]
+    errors.extend(validate_manager(replication, engine, paired,
+                                   check_secret_files))
+    patroni = replication.get("manager") == PATRONI
     primary = replication.get("primary")
-    if role == REPLICA_ROLE and not paired and not isinstance(primary, dict):
+    if role == REPLICA_ROLE and not paired and not patroni \
+            and not isinstance(primary, dict):
         errors.append(
             f"{key}.primary: required when the role is {REPLICA_ROLE},"
             " because a replica replicates from somewhere"
