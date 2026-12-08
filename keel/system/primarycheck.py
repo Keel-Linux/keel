@@ -181,10 +181,10 @@ def examine(root: str, spec: str, inet6: Callable[[], str | None] =
     from keel.system.dbpatroni import patroni_spec
     if patroni_spec(doc) is not None:
         # Patroni elects here (decision 0101; keel issue 391)
+        from keel.network import live
         from keel.system import patroniswitch
         from keel.system.patronirole import fetch
-        return patroniswitch.examine(root, doc, fetch, output,
-                                     lambda engine: writable(engine, runner))
+        return patroniswitch.examine(root, doc, fetch, live.output, database)
     pair = dbpair.observe_pair(root, doc, cache.public)
     if pair is None:
         return Verdict(False, "this node is in no pair")

@@ -786,7 +786,7 @@ class TestCheckAddressOfACopy(unittest.TestCase):
             lambda engine: "").ok)
 
     def test_primarycheck_asks_patroni_on_a_copy(self):
-        with mock.patch("keel.mesh.node.Node") as made, \
+        with mock.patch("keel.system.primarycheck.Node") as made, \
                 mock.patch.object(patroniswitch, "examine",
                                   return_value=primarycheck.Verdict(
                                       True, "", "t")) as asked:
