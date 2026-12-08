@@ -1,3 +1,15 @@
+keel (0.23.165) unstable; urgency=medium
+
+  * keel#409: follow reads the doubt of the holder's lease again after
+    it holds the commits and takes READ_ONLY ADMIN, just before it makes
+    the server read only. On a loaded node these steps took about 1 s,
+    and in the real test a doubt of 2.2 s from a slow etcd member fenced
+    the holder 1 s after the doubt ended; the node then refused writes
+    for 5 s more. A doubt that ended is not fenced now; the commits stay
+    held for the replica (keel#413).
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Tue, 08 Dec 2026 18:30:00 +0000
+
 keel (0.23.162) unstable; urgency=medium
 
   * keel#417: a MariaDB replica whose I/O thread stopped on error 1236

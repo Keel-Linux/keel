@@ -341,7 +341,19 @@ def _fence_in_doubt(root: str, spec: str, found: Followed, runner) -> None:
     if problem:
         found.say(f"the commits could not be held in the doubt of"
                   f" {pair.vip}: {problem}")
-    problem = dbreadonly.lock(root, runner) or dbreadonly.fence(runner)
+    problem = dbreadonly.lock(root, runner)
+    if not problem and not vipstate.unconfirmed(root, pair.vip):
+        # keel#409: the hold and the lock take time on a loaded node; a
+        # doubt that ended meanwhile is not fenced. In the real test a
+        # doubt of 2.2 s from a slow etcd member fenced a holder 1 s
+        # after it ended, and the node refused writes for 5 s more. The
+        # hold stays (keel#413); the rest of the run gives READ_ONLY
+        # ADMIN back
+        _semi_sync_back(root, found, runner, holder)
+        found.say(f"the doubt of {pair.vip} ended before the fence: not"
+                  " made read only (keel#409)")
+        return
+    problem = problem or dbreadonly.fence(runner)
     if problem:
         found.fail(f"the server could not be made read only in the doubt"
                    f" of {pair.vip}: {problem}")

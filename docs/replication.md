@@ -306,8 +306,11 @@ to that replica ends (`wait_no_slave = OFF`). With
 when the holder's lease has had no renewal that the majority confirmed
 for 6 s, the controller marks its doubt ([docs/vip.md](vip.md), "The
 holder's doubt"). `keel-database-follow.path` starts follow, which
-fences the server as below and leaves the role as it is. The server
-takes writes again at the next confirmed renewal. `wait_no_slave = ON`
+fences the server as below and leaves the role as it is. Follow reads
+the mark again just before `read_only`, after it holds the commits and
+takes READ_ONLY ADMIN: a doubt that ended meanwhile is not fenced
+(keel#409). The server takes writes again at the next confirmed
+renewal. `wait_no_slave = ON`
 does not help: a new primary has no replica yet, and its first write
 would wait for the whole timeout.
 
