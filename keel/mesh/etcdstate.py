@@ -98,6 +98,9 @@ ROOT_USER = "root"
 LEAF, INTERMEDIATE, DATABASE_LEAF = "leaf", "intermediate", "database"
 # an observer's client certificate (decision 0045, section 11; keel#372)
 OBSERVER_LEAF = "observer"
+# the client certificate of Patroni (decision 0101; keel issue 391)
+PATRONI_LEAF = "patroni"
+PATRONI = "keel-patroni-"
 OBSERVER = "keel-observer-"
 
 
@@ -336,6 +339,36 @@ def observer_grant(root: str, csr: str, address: str,
         made = etcdpki.issue(etcdpki.CLIENT, path(root, ROOT_KEY), issuer,
                              csr, observer_name(at), (at,))
         record_issued(root, at, made, public_key, OBSERVER_LEAF)
+    except PkiError as e:
+        raise StateError(f"the request cannot be signed: {e}") from None
+    return Grant(made, (), issuer, read(root, CRL), holder(root))
+
+
+def patroni_name(scope: str) -> str:
+    """The etcd user of the Patroni cluster `scope`, and the O of its
+    client certificate, which has no CN"""
+    return PATRONI + scope
+
+
+def patroni_grant(root: str, csr: str, address: str, scope: str,
+                  public_key: str | None = None) -> Grant:
+    """On the root's holder: the client certificate of Patroni on the
+    copy at `address` (decision 0101; keel issue 391), kind client, with
+    no CN: etcd's gateway refuses a client certificate with a CN, so the
+    certificate names no etcd user, and Patroni acts as its user by its
+    password alone. Its O is the user's name, its SAN the copy's address;
+    recorded for revocation with the member's. Raises StateError off the
+    holder"""
+    if not holds_root(root):
+        raise StateError("only the node that holds the mesh's root CA signs"
+                         " a certificate for Patroni")
+    issuer = read(root, ROOT_CERT)
+    at = str(ipaddress.IPv6Address(address))
+    try:
+        made = etcdpki.issue(etcdpki.CLIENT, path(root, ROOT_KEY), issuer,
+                             csr, patroni_name(scope), (at,),
+                             common_name=False)
+        record_issued(root, at, made, public_key, PATRONI_LEAF)
     except PkiError as e:
         raise StateError(f"the request cannot be signed: {e}") from None
     return Grant(made, (), issuer, read(root, CRL), holder(root))

@@ -493,7 +493,13 @@ empty: it commits alone, or the watch fell back), `keel database
 follow` stops its server as its first step, before its lock and before
 any ask of the other member (keel#366). A MariaDB holder is made read
 only there too, with its clients ended, before the follow asks anything
-of the other member. With the synchronous line a
+of the other member. The same first step makes a MariaDB server read
+only, with its clients ended, when the VIP's state names another holder
+(or this node released, or was fenced) and the server is still
+writable: under a load of 40 to 74 the old holder stayed writable for
+2 min 23 s behind the lock of `keel database watch`, and a background
+job of the application committed there (the comment of keel#386). With
+the synchronous line a
 commit is acknowledged only once the standby has it, so a holder whose
 commits wait is left running. The timing, with t0 the send of the last
 renewal that the majority confirmed: the mark is at t0 + 6 s, plus one

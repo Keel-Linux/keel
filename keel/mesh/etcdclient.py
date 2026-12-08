@@ -372,6 +372,18 @@ class Client:
         whose CN is its name, which only the root issues"""
         self.ask("user", "add", "--no-password", "--", user)
 
+    def user_add_password(self, user: str, password: str) -> None:
+        """A user known by its password (Patroni's, keel issue 391): the
+        password on standard input, never in the argument vector, which
+        every user of the machine can read"""
+        self.ctl("user", "add", "--interactive=false", "--", user,
+                 stdin=f"{password}\n")
+
+    def user_passwd(self, user: str, password: str) -> None:
+        """A user's new password, on standard input"""
+        self.ctl("user", "passwd", "--interactive=false", "--", user,
+                 stdin=f"{password}\n")
+
     def user_delete(self, user: str) -> None:
         self.ask("user", "delete", "--", user)
 

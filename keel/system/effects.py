@@ -23,8 +23,10 @@ from keel.system.actions import (
     Attempt,
     Change,
     EnsureDatabaseTls,
+    EnsurePatroniCert,
     FollowVip,
     GenerateKey,
+    InstallNginxFile,
     InstallRuleset,
     KeepCopy,
     RecordState,
@@ -46,6 +48,7 @@ from keel.system import crowdsec, dbpgpromote, dbpgseed, dbreadonly, \
     dbseed, fwinstall, fwrecord
 
 NOT_RUNNABLE = 127
+NGINX_MODE = 0o644
 # How long this run waits for a job of systemd. The job stays queued when
 # the wait ends. A plan that waits longer holds what its caller holds: keel
 # mesh holds the sync lock during an apply, and the next steps add the peers.
@@ -151,6 +154,8 @@ class Effects:
                 return crowdsec.add_bouncer(self.tree.root, action)
             if isinstance(action, SetBouncerMode):
                 return crowdsec.set_mode(self.tree.root, action)
+            if isinstance(action, InstallNginxFile):
+                return self.nginx_file(action)
             if isinstance(action, InstallRuleset):
                 return fwinstall.install(self.tree.root, action)
             if isinstance(action, RecordState):
@@ -190,6 +195,8 @@ class Effects:
                     return dbreadonly.promote(self.tree.root, action)
             if isinstance(action, EnsureDatabaseTls):
                 return self.database_tls(action)
+            if isinstance(action, EnsurePatroniCert):
+                return self.patroni_cert(action)
             if isinstance(action, FollowVip):
                 from keel.system import dbfollow
                 return dbfollow.followed(self.tree.root, action.spec,
@@ -225,6 +232,40 @@ class Effects:
             return str(e)
         if said:
             print(f"database.server.tls: {said}", file=sys.stderr)
+        else:
+            self.ran = ("kept: the certificate is not due for renewal, and"
+                        " no file changed")
+        return None
+
+    def patroni_cert(self, action: EnsurePatroniCert) -> str | None:
+        """keel.system.patronicert.ensure, with this node on the members'
+        channel; None when nothing was due"""
+        import sys
+        from datetime import datetime, timezone
+        from keel.mesh import etcd
+        from keel.mesh.etcdclient import EtcdError
+        from keel.mesh.etcdstate import StateError
+        from keel.mesh.node import Node, NodeError
+        from keel.spec.errors import SpecError
+        from keel.spec.secretstore import resolve_secret
+        from keel.system import patronicert
+        from keel.system.dbpatroni import patroni_spec
+        node = Node(self.tree.root, action.spec)
+        member = etcd.Etcd(node, lambda: datetime.now(timezone.utc),
+                           lambda line: print(line, file=sys.stderr))
+        try:
+            patroni = patroni_spec(node.document()) or {}
+            password = resolve_secret((patroni.get("etcd") or {}).get(
+                "secret"))
+            said = patronicert.ensure(
+                self.tree.root, patroni, password, member.clock(),
+                lambda *args: patronicert.asked(member, *args))
+        except (StateError, EtcdError, NodeError, SpecError, ValueError,
+                KeyError, TypeError) as e:
+            return str(e)
+        if said:
+            print(f"database.server.replication.patroni: {said}",
+                  file=sys.stderr)
         else:
             self.ran = ("kept: the certificate is not due for renewal, and"
                         " no file changed")
@@ -293,12 +334,34 @@ class Effects:
             return f"{argv[0]} exited {proc.returncode}: {detail}"
         return None
 
+    def nginx_file(self, action: InstallNginxFile) -> str | None:
+        """Write the file, then nginx -t; a refused file is put back"""
+        path = self.tree.path(action.path)
+        try:
+            with open(path, "rb") as fob:
+                old: bytes | None = fob.read()
+        except FileNotFoundError:
+            old = None
+        self.write(WriteFile(action.path, action.content, NGINX_MODE, None,
+                             action.summary))
+        problem = self.run(("nginx", "-t"))
+        if problem is None:
+            return None
+        if old is None:
+            os.remove(path)
+        else:
+            self.write(WriteFile(action.path, old, NGINX_MODE, None,
+                                 action.summary))
+        return (f"nginx -t refused /{action.path}, which is put back as it"
+                f" was: {problem}")
+
     def write(self, action: WriteFile) -> str | None:
         """Write the file; a missing parent such as /etc/default is created"""
         path = self.tree.path(action.path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, action.mode)
-        with os.fdopen(fd, "w") as fob:
+        binary = isinstance(action.content, bytes)
+        with os.fdopen(fd, "wb" if binary else "w") as fob:
             fob.write(action.content)
         os.chmod(path, action.mode)
         return self.own(path, action.owner)

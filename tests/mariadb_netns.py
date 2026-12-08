@@ -1175,6 +1175,9 @@ def crashed(report: dict, pids: list[int], roots: list[str]) -> None:
                                        promote_at, promoted_at)
     report["k108_acked_missing"] = acked_missing(writer, agent_send)
     report["k104_b_read_only"] = agent_send("B", "sql SELECT @@read_only")
+    # what made B read only, if it is: its follows after the promote
+    if (report["k104_b_read_only"].get("out") or "").strip() != "0":
+        report["k104_b_follow_log"] = agent_send("B", "followlog")
     # A boots: the link back, its server started from its drop-in, and
     # what keel-database-follow.service does at boot, before anything
     # told A of the newer epoch

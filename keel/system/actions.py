@@ -100,6 +100,25 @@ class InstallRuleset:
 
 
 @dataclass(frozen=True)
+class InstallNginxFile:
+    """Write a file of Nginx and keep it only when `nginx -t` accepts it
+
+    Carried out by Effects.nginx_file: the file is written, nginx checks
+    the whole configuration, and a file it refuses is put back as it was
+    (or removed when it was not there), so the next reload or start of
+    Nginx does not fail on it.
+    """
+
+    path: str
+    content: str
+    summary: str
+
+    def describe(self) -> str:
+        return (f"{self.summary}; checked by nginx -t, and put back as it"
+                " was when nginx refuses it (mode 0644)")
+
+
+@dataclass(frozen=True)
 class RecordState:
     """Write keel's record of the firewall state (keel.system.fwrecord):
     by a rename, so a link at its path is never followed"""
@@ -145,10 +164,13 @@ class SetBouncerMode:
 
 @dataclass(frozen=True)
 class WriteFile:
-    """Write `content` to `path` (relative to the root) with mode and owner"""
+    """Write `content` to `path` (relative to the root) with mode and owner
+
+    `content` is bytes for a binary file, Garage's node key for one.
+    """
 
     path: str
-    content: str
+    content: str | bytes
     mode: int
     owner: str | None
     summary: str
@@ -360,6 +382,24 @@ class EnsureDatabaseTls:
 
 
 @dataclass(frozen=True)
+class EnsurePatroniCert:
+    """Patroni's client certificate for etcd made or renewed, and the
+    etcd user of its cluster given the spec's password
+    (keel.system.patronicert, keel issue 391): signed by the root here,
+    or asked of its holder over the members' channel"""
+
+    scope: str
+    spec: str | None
+
+    def describe(self) -> str:
+        return (f"make or renew Patroni's client certificate for etcd"
+                f" ({self.scope}, no common name), signed by the mesh's"
+                " root CA (here, or asked of its holder over the members'"
+                f" channel), and give the etcd user keel-patroni-"
+                f"{self.scope} the spec's password")
+
+
+@dataclass(frozen=True)
 class FollowVip:
     """The server made to match the VIP's role (keel.system.dbfollow):
     the primary writable, its replica read only and replicating from it,
@@ -492,8 +532,8 @@ Change = (Run | RunSql | WriteFile | RemoveFile | MakeDir | Symlink
           | SwitchNetwork | GenerateKey | AdoptKey | SeedReplica
           | LockReplica | UnlockAccounts | PromoteReplica | Attempt
           | AddBouncer | SetBouncerMode | InstallRuleset | RecordState
-          | KeepCopy
-          | EnsureDatabaseTls | FollowVip)
+          | KeepCopy | InstallNginxFile
+          | EnsureDatabaseTls | EnsurePatroniCert | FollowVip)
 Action = Change | Note | Refuse
 
 

@@ -14,12 +14,14 @@ change them.
 | `root` | `root`: the holder's admin certificate alone |
 | each member, `keel-<address>` | `keel-member`, and `keel-vip-<vip>` for each VIP whose pair it is in |
 | each observer, `keel-observer-<address>` | `keel-observer-<address>` alone, also on the witness: the observer's certificate is not the member's |
+| each Patroni cluster, `keel-patroni-<scope>` | `keel-patroni-<scope>` alone: a password user, since etcd's gateway, which Patroni speaks to, refuses a client certificate with a CN |
 
 | Role | Permissions |
 | --- | --- |
 | `keel-member` | read every key under `/keel/<mesh>/`; read-write under `/keel/<mesh>/etcd/`, the mesh's own keys (the lock of etcd's rolling restart) |
 | `keel-vip-<vip>` | read-write under `/keel/<mesh>/vip/<vip>/`: the VIP's counter and holder keys, its pair's two members alone; and under `/keel/<mesh>/check/<vip>/`, the pair's check targets for the observers (keel#372) |
 | `keel-observer-<address>` | read under `/keel/<mesh>/check/`, the pairs' check targets; read-write under `/keel/<mesh>/observer/<address>/`, the observer's own results (decision 0045, section 11; keel#372) |
+| `keel-patroni-<scope>` | read-write under `/keel-patroni/<scope>/`, the keys of that Patroni cluster alone (decision 0101; keel issue 391) |
 | `keel-member`, besides | read-write under `/keel/<mesh>/vips/`: the VIP reservations `keel vip pair` makes before a pair's role exists, each signed by the member that made it and checked by every reader (keel.mesh.vipreserve); and under `/keel/<mesh>/etcd/addresses/`, the invites' address reservations (keel.mesh.addrreserve) |
 
 So a member outside a VIP's pair can read its keys and cannot write or
@@ -49,6 +51,7 @@ seconds), never a file's: a run that stopped between enabling it and
 anything else finds the truth when it runs again.
 """
 
+import ipaddress
 import json
 import os
 import time
@@ -67,6 +70,10 @@ STATUS_FOR = 5.0
 _STATUS: dict[str, tuple[float, bool]] = {}
 PAIRS = f"{etcdstate.DIR}/pairs.json"
 OBSERVERS = f"{etcdstate.DIR}/observers.json"
+# the Patroni clusters the holder signed a certificate for: scope to its
+# copies' addresses (keel issue 391)
+PATRONIS = f"{etcdstate.DIR}/patroni.json"
+PATRONI_NAMESPACE = "/keel-patroni/"
 PAIR_SUFFIX = ".pair"
 
 
@@ -121,20 +128,31 @@ def observer_role(address: str) -> str:
     return f"{OWN}observer-{address}"
 
 
+def patroni_prefix(scope: str) -> str:
+    """The keys of one Patroni cluster (keel.system.patroniconf's
+    namespace and scope): the slash keeps `main`'s role off `main2`"""
+    return f"{PATRONI_NAMESPACE}{scope}/"
+
+
 @dataclass(frozen=True)
 class Wanted:
     """The roles (their permissions: kind and key prefix) and the users
-    (their roles) etcd should have"""
+    (their roles) etcd should have; `secret_users` are made with their
+    password by `patroni_user`, never by `converge`, which only grants
+    their roles once they exist"""
 
     roles: dict[str, frozenset[tuple[str, str]]]
     users: dict[str, frozenset[str]]
+    secret_users: frozenset[str] = frozenset()
 
 
 def wanted(mesh_id: str, members: tuple[str, ...],
            pairs: dict[str, tuple[str, ...]],
-           observers: tuple[str, ...] = ()) -> Wanted:
+           observers: tuple[str, ...] = (),
+           patronis: dict[str, tuple[str, ...]] | None = None) -> Wanted:
     """For the members at `members`, the pairs, VIP to its members'
-    addresses, and the observers at `observers`"""
+    addresses, the observers at `observers`, and the Patroni clusters,
+    scope to its copies"""
     roles = {MEMBER_ROLE: frozenset({("read", mesh_prefix(mesh_id)),
                                      ("readwrite", own_prefix(mesh_id)),
                                      ("readwrite", vips_prefix(mesh_id))})}
@@ -154,7 +172,14 @@ def wanted(mesh_id: str, members: tuple[str, ...],
                                  ("readwrite",
                                   observer_prefix(mesh_id, one))})
         users[etcdstate.observer_name(one)] = {role}
-    return Wanted(roles, {k: frozenset(v) for k, v in users.items()})
+    secret = set()
+    for scope in sorted(patronis or {}):
+        user = etcdstate.patroni_name(scope)
+        roles[user] = frozenset({("readwrite", patroni_prefix(scope))})
+        users[user] = {user}
+        secret.add(user)
+    return Wanted(roles, {k: frozenset(v) for k, v in users.items()},
+                  frozenset(secret))
 
 
 def converge(client: Client, want: Wanted) -> list[str]:
@@ -180,6 +205,8 @@ def converge(client: Client, want: Wanted) -> list[str]:
         done.append(f"role {role} deleted")
     users = set(client.users())
     for user, wished in sorted(want.users.items()):
+        if user not in users and user in want.secret_users:
+            continue  # made with its password by patroni_user
         if user not in users:
             client.user_add(user)
             done.append(f"user {user} added")
@@ -251,6 +278,64 @@ def drop_observer(root: str, address: str) -> bool:
         write(root, OBSERVERS, json.dumps(
             [one for one in found if one != address]) + "\n")
     return True
+
+
+def patroni_scopes(root: str) -> dict[str, tuple[str, ...]]:
+    """On the holder: the Patroni clusters it signed a certificate for,
+    scope to its copies' addresses"""
+    try:
+        found = json.loads(read(root, PATRONIS) or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(found, dict):
+        return {}
+    return {str(k): tuple(str(one) for one in v) for k, v in found.items()
+            if isinstance(v, list)}
+
+
+def keep_patroni(root: str, scope: str, address: str,
+                 copies: tuple[str, ...]) -> None:
+    """The Patroni cluster `scope` kept with its copies, for a request
+    from the copy at `address`. The first request binds the scope to its
+    copies, as the first record of a VIP binds it: a node that is not
+    one of them, or another set of copies, is refused, so no node can
+    take a cluster's etcd user by asking for it. Raises StateError"""
+    from keel.spec.validate_patroni import NAME_RE
+    if not NAME_RE.match(scope):
+        raise StateError(f"{scope!r} is not a Patroni scope")
+    try:
+        wanted_copies = tuple(sorted(str(ipaddress.IPv6Address(one))
+                                     for one in copies))
+        at = str(ipaddress.IPv6Address(address))
+    except ValueError as e:
+        raise StateError(f"an address of the copies is not one: {e}") \
+            from None
+    if at not in wanted_copies:
+        raise StateError(f"{at} is not one of the copies of {scope}")
+    with etcdstate.locked(root):
+        found = patroni_scopes(root)
+        if scope in found and tuple(found[scope]) != wanted_copies:
+            raise StateError(f"the Patroni cluster {scope} has the copies"
+                             f" {', '.join(found[scope])}, not these")
+        found[scope] = wanted_copies
+        write(root, PATRONIS, json.dumps(
+            {k: list(v) for k, v in found.items()}, sort_keys=True) + "\n")
+
+
+def patroni_user(client: Client, scope: str, password: str) -> str:
+    """The etcd user of the Patroni cluster `scope` made with
+    `password`, or given it; what was done. The password goes to etcdctl
+    on standard input alone (keel.mesh.etcdclient). Raises StateError
+    for a password etcdctl cannot read, EtcdError"""
+    if not password or any(one.isspace() for one in password):
+        raise StateError("the password of Patroni's etcd user is empty or"
+                         " holds white space, which etcdctl cannot read")
+    user = etcdstate.patroni_name(scope)
+    if user in set(client.users()):
+        client.user_passwd(user, password)
+        return f"user {user}: its password set"
+    client.user_add_password(user, password)
+    return f"user {user} added with its password"
 
 
 def keep_pair(root: str, vip: str, members: tuple[str, ...]) -> None:
@@ -335,7 +420,8 @@ def reconcile(etcd, client: Client | None = None) -> list[str]:
             etcd.err(f"etcd: the pair of {vip} names a node this holder"
                      " does not know; its role waits")
     return converge(admin, wanted(mesh_id, members, placed,
-                                  tuple(observers(etcd.root))))
+                                  tuple(observers(etcd.root)),
+                                  patroni_scopes(etcd.root)))
 
 
 def pair_roles(etcd, raw: object, sender: str) -> list[str]:

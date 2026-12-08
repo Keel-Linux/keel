@@ -46,7 +46,8 @@ version: 1
 
 The other top level keys are `instance`, `network`, `tls`, `secrets`, `app`,
 `hub`, `security`, `first_login_wizard`, `preseed`, `users`, `locale`,
-`database`, `monitor`, `appliance`, `installation`, `overlays` and `firewall`, each optional and each a mapping except `first_login_wizard`. A file with `version: 1` and nothing else is valid and renders to an
+`database`, `monitor`, `appliance`, `installation`, `overlays`, `firewall`
+and `object_store`, each optional and each a mapping except `first_login_wizard`. A file with `version: 1` and nothing else is valid and renders to an
 empty conf.
 
 ## instance
@@ -758,9 +759,9 @@ application reaches a database is the application's own configuration.
 | `database.server.replication.patroni.copies` | accepted | Three copies, each `name`, `address` (literal) and `centre`. Two centres: the primary centre holds two copies, each commit waits for the copy in the other centre (`synchronous_node_count: 2`), and falls back to the second copy of the primary centre with an alert. Three centres: one copy each, `ANY 1 (the other two)` |
 | `database.server.replication.patroni.primary_centre` | accepted | The centre whose copies take the primary role first (`failover_priority` 2, the others 1) |
 | `database.server.replication.patroni.vip` | accepted | Optional. A literal address that the leader carries on wg0, and that every other copy routes to the leader |
-| `database.server.replication.patroni.clients` | accepted | Optional. The prefixes the applications connect from with a password (pg_hba) |
-| `database.server.replication.patroni.etcd.hosts` | accepted | The etcd members whose JSON gateway Patroni asks (port 2378), literal addresses |
-| `database.server.replication.patroni.etcd.secret` | accepted | The password of the etcd user `keel-patroni-<scope>`, by reference. With `manager: patroni`, `replication.secret` is the password of Patroni's replication and rewind users |
+| `database.server.replication.patroni.clients` | accepted | Optional. The prefixes the applications connect from with a password (pg_hba). keel's firewall opens 5432 to them. Between the copies only, on wg0, it opens 5432 and 8008 (Patroni's REST API), and 2378 on the etcd voter (decision 0097, keel#391). Patroni's REST API lets only the copies and `::1` make changes (`restapi.allowlist`) |
+| `database.server.replication.patroni.etcd.hosts` | accepted | The etcd members whose JSON gateway Patroni asks (port 2378), literal addresses, at least 2. They are also the voters: a copy is an etcd voter only when this list names it, and it names at most one copy of each centre (decision 0101, point 3; keel#391). The voter declares `overlays.etcd: enabled`, the other copy of its centre `disabled`: that copy joins no etcd cluster |
+| `database.server.replication.patroni.etcd.secret` | accepted | The password of the etcd user `keel-patroni-<scope>`, by reference, with no white space. keel spec apply asks the root's holder for Patroni's client certificate (no common name) and gives the user this password (keel#391). With `manager: patroni`, `replication.secret` is the password of Patroni's replication and rewind users |
 | `database.server.dump.enabled` | accepted | `true` or `false`, default `true`. Only with `appliance.vip`, and only for `mariadb` and `postgresql`. See [docs/replication.md](replication.md), "Dumps on the standby" |
 | `database.server.dump.every_hours` | accepted | Whole hours from 1 to 720, default 24 |
 | `database.server.dump.keep` | accepted | The dumps that stay, from 1 to 365, default 7 |
@@ -1195,6 +1196,40 @@ writes the file and `keel-firewall.service` loads it at boot. An image
 build that wants a node closed from its first packet declares
 `state: enforce`: under `--root` keel sees no socket, so a section that
 says nothing writes report there.
+
+## object_store
+
+The object store of the node (handbook decision 0103): Garage on the
+mesh, with one node in each zone. Garage keeps 3 copies of each object,
+one in each zone, and answers a write when 2 zones have it. Nextcloud
+keeps its files there in the cloud modes.
+
+```yaml
+overlays:
+  garage: enabled
+object_store:
+  zone: br1
+  capacity: 200G
+  rpc_secret:
+    file: /etc/keel/secrets/garage-rpc
+  peers:
+    - {address: fd1e:f93c:cc96::2, zone: br2, capacity: 200G}
+    - {address: fd1e:f93c:cc96::3, zone: z3, capacity: 200G}
+```
+
+| Field | State | Notes |
+| --- | --- | --- |
+| `object_store` | system | Only in `installation.mode` `cloud_simple` or `cloud_advanced`: standalone keeps the data directory. It needs `overlays.garage: enabled`, and `overlays.garage: enabled` needs it. It needs `network.overlay.wireguard.address`: Garage binds to the mesh address of the node, never to the VIP |
+| `object_store.zone` | system | Required. The zone of this node, 1 to 32 of `a-z 0-9 -`. One zone in each site: keel cannot see the site of a node, so the commissioning checks it |
+| `object_store.capacity` | system | Required. The space that this node gives to the store, a number and `G` or `T` (`200G`, `2T`) |
+| `object_store.rpc_secret` | system | Required. The RPC secret of the cluster, the same on each store node, as a `file:` reference (a mapping, `{file: PATH}`). The file holds 64 hexadecimal characters (`openssl rand -hex 32`). A `generate:` is refused: it differs on each node |
+| `object_store.peers` | system | Required. The other store nodes, at least 2, the same list on each node less the node itself. Each one is a mapping of `address` (its mesh address, IPv6, not the address of this node, not in the VIP range, once only), `zone` (not the zone of this node, once only) and `capacity` |
+
+**What apply writes** ([docs/apply.md](apply.md)): the node key, the
+copy of the secret that Garage reads, `/etc/garage.toml` and the local
+endpoint of an application. No key goes over the network: each node
+derives the node id of each peer from the secret and the address of the
+peer.
 
 ## Not in the spec yet
 

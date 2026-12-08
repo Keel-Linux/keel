@@ -19,7 +19,17 @@ The `patroni` mapping declares the cluster. The rules come from 0101:
   literal addresses, and `etcd.secret` the file of the password of
   Patroni's etcd user;
 - a Patroni database is never in a keel pair as well (`appliance.vip`),
-  because two elections for one server can make two primaries.
+  because two elections for one server can make two primaries;
+- **one etcd voter per centre** (0101, point 3; keel issue 391): a copy
+  is an etcd voter only when `etcd.hosts` names its address, and at most
+  one copy of each centre is named. With two voters in the primary
+  centre, the loss of that centre leaves no majority. The other copy of
+  that centre is an etcd client only: it joins no etcd cluster
+  (keel.mesh.observer.client_only), its spec says `overlays.etcd:
+  disabled`, and Patroni on it asks the gateways of the other voters.
+  `etcd.hosts` names at least MIN_GATEWAYS members, so each copy still
+  reaches a gateway when one voter is down. The rule reads the spec
+  only, so each copy finds the same voters.
 """
 
 import ipaddress
@@ -37,6 +47,8 @@ PATRONI_KEYS = ("scope", "name", "primary_centre", "copies", "etcd", "vip",
 COPY_KEYS = ("name", "address", "centre")
 ETCD_KEYS = ("hosts", "secret")
 COPIES = 3
+MIN_GATEWAYS = 2
+ETCD_OVERLAY = "etcd"
 # Patroni's member names and scopes go into etcd keys and into
 # application_name: lower case letters, digits and hyphens
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
@@ -50,6 +62,68 @@ def manager(server: Any) -> str:
     if not isinstance(replication, dict):
         return "keel"
     return str(replication.get("manager") or "keel")
+
+
+def declared_patroni(doc: Any) -> dict | None:
+    """The patroni mapping of a description whose server Patroni
+    manages, or None"""
+    if not isinstance(doc, dict):
+        return None
+    database = doc.get("database")
+    server = database.get("server") if isinstance(database, dict) else None
+    if manager(server) != PATRONI:
+        return None
+    patroni = server["replication"].get(PATRONI)
+    return patroni if isinstance(patroni, dict) else None
+
+
+def _address(value: Any) -> str:
+    try:
+        return str(ipaddress.ip_address(str(value)))
+    except ValueError:
+        return str(value)
+
+
+def etcd_voter(patroni: dict) -> bool:
+    """Whether this node's copy is the etcd voter of its centre:
+    `etcd.hosts` names its address"""
+    hosts = {_address(one) for one in
+             (patroni.get("etcd") or {}).get("hosts") or []}
+    own = next((one for one in patroni.get("copies") or []
+                if isinstance(one, dict)
+                and str(one.get("name")) == str(patroni.get("name"))), None)
+    return own is not None and _address(own.get("address")) in hosts
+
+
+def client_only(doc: Any) -> bool:
+    """A Patroni copy that is not the etcd voter of its centre: an etcd
+    client, never a member (keel issue 391)"""
+    patroni = declared_patroni(doc)
+    return patroni is not None and not etcd_voter(patroni)
+
+
+def validate_voter(doc: dict) -> list[str]:
+    """The copy's overlays.etcd against the voter rule: enabled on the
+    voter of a centre, disabled on the other copy; nothing when the spec
+    declares no Patroni database or no etcd overlay"""
+    patroni = declared_patroni(doc)
+    overlays = doc.get("overlays") if isinstance(doc, dict) else None
+    if patroni is None or not isinstance(overlays, dict) or \
+            ETCD_OVERLAY not in overlays:
+        return []
+    state = overlays[ETCD_OVERLAY]
+    if etcd_voter(patroni):
+        if state != "enabled":
+            return [f"overlays.{ETCD_OVERLAY}: {KEY}.{PATRONI}.etcd.hosts"
+                    " names this copy, the etcd voter of its centre:"
+                    f" overlays.{ETCD_OVERLAY} must be enabled"]
+        return []
+    if state == "enabled":
+        return [f"overlays.{ETCD_OVERLAY}: this copy is not in {KEY}."
+                f"{PATRONI}.etcd.hosts, so it is no etcd voter (one voter"
+                f" per centre, decision 0101): overlays.{ETCD_OVERLAY} must"
+                " be disabled"]
+    return []
 
 
 def validate_manager(replication: dict, engine: str, paired: bool,
@@ -90,6 +164,7 @@ def validate_patroni(patroni: dict, check_secret_files: bool) -> list[str]:
     errors.extend(copy_errors)
     if not copy_errors:
         errors.extend(_layout(key, patroni, copies))
+        errors.extend(_voters(key, patroni, copies))
     if patroni.get("vip") is not None:
         error = literal_address_error(f"{key}.vip", patroni["vip"])
         if error:
@@ -154,6 +229,23 @@ def _layout(key: str, patroni: dict, copies: list) -> list[str]:
     return errors
 
 
+def _voters(key: str, patroni: dict, copies: list) -> list[str]:
+    """At most one etcd voter per centre (0101, point 3)"""
+    etcd = patroni.get("etcd")
+    hosts = etcd.get("hosts") if isinstance(etcd, dict) else None
+    if not isinstance(hosts, list):
+        return []
+    named = {_address(one) for one in hosts}
+    voters: dict[str, list[str]] = {}
+    for one in copies:
+        if _address(one["address"]) in named:
+            voters.setdefault(str(one["centre"]), []).append(str(one["name"]))
+    return [f"{key}.etcd.hosts: names the copies {names} of centre {centre}:"
+            " one etcd voter per centre, or the loss of that centre leaves"
+            " no majority (0101, point 3)"
+            for centre, names in sorted(voters.items()) if len(names) > 1]
+
+
 def _clients(key: str, clients: Any) -> list[str]:
     """The prefixes the applications connect from, with a password"""
     error = list_error(key, clients)
@@ -181,6 +273,10 @@ def _etcd(key: str, etcd: Any, check_secret_files: bool) -> list[str]:
     else:
         errors.extend(error for one in hosts if (
             error := literal_address_error(f"{key}.hosts", one)))
+        if len({_address(one) for one in hosts}) < MIN_GATEWAYS:
+            errors.append(f"{key}.hosts: name at least {MIN_GATEWAYS}"
+                          " members, so a copy reaches a gateway when one"
+                          " voter is down")
     if etcd.get("secret") is None:
         errors.append(f"{key}.secret: required, the password of Patroni's"
                       " etcd user")
