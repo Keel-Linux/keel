@@ -28,6 +28,7 @@ from keel.inspect.dbreading import Reading, field_lines
 from keel.inspect.tree import File, Tree
 from keel.inspect.units import UnitState, read_units
 from keel.spec.constants import DEFAULT_PORTS
+from keel.spec.validate_patroni import PATRONI, manager
 from keel.spec.errors import SpecError
 from keel.spec.origins import canonical
 from keel.spec.secretstore import resolve_secret
@@ -219,7 +220,10 @@ def observe_database(
     members' channel (the credential asked of the other member).
     """
     server = declared_server(doc)
-    if not server:
+    if not server or manager(server) == PATRONI:
+        # Patroni elects and configures this server (0101): keel's own
+        # converge, follow and watch of PostgreSQL stay off it
+        # (keel.system.dbpatroni)
         return None
     tree = Tree(root)
     name = str(server.get("engine") or "")

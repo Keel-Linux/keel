@@ -752,6 +752,15 @@ application reaches a database is the application's own configuration.
 | `database.server.replication.primary.port` | accepted | A port number. Absent means the engine's default: 3306, 5432, 6379 |
 | `database.server.replication.allowed_from` | accepted | A list of origins allowed to replicate from this node. Meaningful when the role is `primary`; see "A primary authorizes, it does not enumerate" |
 | `database.server.replication.secret` | accepted | The replication credential, by reference, with the same backends as `secrets`. What it unlocks differs per engine, see below |
+| `database.server.replication.manager` | accepted | `keel` (the default: keel's own pair, 0054) or `patroni` (decision 0101: Patroni elects, keel declares). Per database. `patroni` is for `postgresql` only and never with `appliance.vip` |
+| `database.server.replication.patroni.scope` | accepted | With `manager: patroni`: the name of the cluster, lower case letters, digits and hyphens. Patroni's keys in etcd are under `/keel-patroni/<scope>/` |
+| `database.server.replication.patroni.name` | accepted | The copy that this node holds, one of `copies` |
+| `database.server.replication.patroni.copies` | accepted | Three copies, each `name`, `address` (literal) and `centre`. Two centres: the primary centre holds two copies, each commit waits for the copy in the other centre (`synchronous_node_count: 2`), and falls back to the second copy of the primary centre with an alert. Three centres: one copy each, `ANY 1 (the other two)` |
+| `database.server.replication.patroni.primary_centre` | accepted | The centre whose copies take the primary role first (`failover_priority` 2, the others 1) |
+| `database.server.replication.patroni.vip` | accepted | Optional. A literal address that the leader carries on wg0, and that every other copy routes to the leader |
+| `database.server.replication.patroni.clients` | accepted | Optional. The prefixes the applications connect from with a password (pg_hba) |
+| `database.server.replication.patroni.etcd.hosts` | accepted | The etcd members whose JSON gateway Patroni asks (port 2378), literal addresses |
+| `database.server.replication.patroni.etcd.secret` | accepted | The password of the etcd user `keel-patroni-<scope>`, by reference. With `manager: patroni`, `replication.secret` is the password of Patroni's replication and rewind users |
 | `database.server.dump.enabled` | accepted | `true` or `false`, default `true`. Only with `appliance.vip`, and only for `mariadb` and `postgresql`. See [docs/replication.md](replication.md), "Dumps on the standby" |
 | `database.server.dump.every_hours` | accepted | Whole hours from 1 to 720, default 24 |
 | `database.server.dump.keep` | accepted | The dumps that stay, from 1 to 365, default 7 |

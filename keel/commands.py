@@ -771,6 +771,27 @@ def database_watch(args) -> int:
     return dbwatch.main(args)
 
 
+def database_patroni_role(args) -> int:
+    from keel import system
+    from keel.mesh.node import Node, NodeError
+    from keel.network import live
+    from keel.system import patronirole
+    root = os.path.abspath(getattr(args, "root", ROOT_DEFAULT))
+    refusal = system.needs_root(root, "database patroni-role")
+    if refusal:
+        error(refusal)
+        return exits.APPLY_NEEDS_ROOT
+    try:
+        doc = Node(root, args.spec).document()
+    except (NodeError, ValueError) as e:
+        error(f"database patroni-role: {e}")
+        return exits.APPLY_FAILED
+    problems = patronirole.reconcile(root, doc, live.run, live.output)
+    for one in problems:
+        error(f"database patroni-role: {one}")
+    return exits.APPLY_FAILED if problems else exits.OK
+
+
 def database_dump(args) -> int:
     from keel import system
     from keel.system import dbdump

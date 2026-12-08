@@ -5,6 +5,7 @@ from keel.system.actions import Plan, Step, SwitchNetwork
 from keel.system.access import plan_access
 from keel.system.appliance import plan_appliance
 from keel.system.database import plan_database
+from keel.system.dbpatroni import plan_patroni
 from keel.system.firewall import plan_firewall
 from keel.system.hostname import plan_hostname
 from keel.system.hosts import plan_hosts
@@ -57,6 +58,7 @@ def plan(
     steps += plan_security(doc.get("security") or {}, state)
     steps += plan_tls(doc.get("tls") or {}, state, defer_certificate)
     steps += plan_database(doc, state.database, confirmed, spec)
+    steps += plan_patroni(state.patroni)
     steps += plan_monitor(doc.get("monitor"), doc, state.monitor,
                           state.live, state.available)
     steps += plan_appliance(doc, state.appliance, state.live,

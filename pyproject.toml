@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "keel"
-version = "0.23.146"
+version = "0.23.154"
 authors = [{name = "KeelLinux maintainers"}]
 description = "Declarative management of one appliance instance"
 readme = "README.md"
@@ -32,6 +32,8 @@ testpaths = ["tests"]
 [tool.coverage.run]
 branch = true
 source = ["keel"]
+# the shards of CI run in other directories; their data combines
+relative_files = true
 
 [tool.coverage.report]
 fail_under = 95

@@ -136,7 +136,37 @@ rpl_semi_sync_master_wait_point = AFTER_SYNC
 rpl_semi_sync_master_timeout = 30000
 rpl_semi_sync_master_wait_no_slave = OFF
 slave_net_timeout = 10
+sync_binlog = 1
+innodb_flush_log_at_trx_commit = 1
 ```
+
+**The binary log and InnoDB crash safe together (keel#387).** With
+MariaDB's default `sync_binlog = 0`, a primary whose disk failed kept in
+InnoDB its last commits, but its binary log lost their tail. Its
+`gtid_binlog_pos` was then lower than what InnoDB held, the GTID check
+of the rejoin found nothing errant, and the replay of the new primary's
+events stopped on a duplicate key. `sync_binlog = 1` with
+`innodb_flush_log_at_trx_commit = 1` is the crash-safe pair that MariaDB
+documents: after a crash the binary log and InnoDB agree. Both are
+dynamic. A pair of an older keel gets them at the next apply, in the
+drop-in and with `SET GLOBAL`, with no restart of the server.
+
+`sync_binlog = 1` is for the node that takes writes. On a replica that
+replicates, the apply of `log_slave_updates` is serial, and a sync of
+the binary log for each applied transaction made it too slow: in the
+real test of keel#387 (BR2 at a load of 9 on 4 CPUs) the replica applied
+about 1.8 uploads/s against 3/s written, its lag reached 401 s, and the
+promotion after a zone power-off waited 97 s for the drain. So `keel
+database follow` sets `sync_binlog = 0` on the replica, after its read
+only and its root lock, and `sync_binlog = 1` on the holder before it
+takes a write (before the promotion's drain or `read_only = OFF`). What
+a replica applied is on its primary, and its position is in InnoDB
+(`gtid_slave_pos`, with `innodb_flush_log_at_trx_commit = 1` on both
+nodes), so a crash of the replica loses nothing that was acknowledged.
+The drop-in keeps 1 for the boot, where both nodes are read only. `keel
+database watch` sets the value of the role at each run when the server
+differs, so a pair of an older keel gets it within 30 s of the upgrade
+of the package, with no apply.
 
 MariaDB waits for one replica's acknowledgement by design; MySQL's
 `rpl_semi_sync_master_wait_for_slave_count` does not exist in MariaDB,
@@ -562,6 +592,35 @@ own address, under TLS.
   chooses: `keel spec apply --system-only --destroy-local-database`
   reseeds from the holder (the dump above is kept first), or reconciles
   by hand and runs `keel database follow` again.
+- **An errant tail that was never acknowledged** (D10 of the real test
+  of keel#387): a primary powered off under writes can hold, in its
+  binary log, a commit that waited for the replica's ACK and never got
+  it. The rejoin reseeds it from the holder, the dump above kept, with
+  one alert, only when all hold: the errant GTIDs are of its own server
+  id; its last local sample while it was writable
+  (`/var/lib/keel/database/position-sample`, written by `keel database
+  position` at each turn) had a replica connected and the
+  semi-synchronous status ON, so a commit returned OK only after the
+  replica's ACK (AFTER_SYNC); and that sample is at most 7 s
+  (`POLL` + `SAMPLE_TIMEOUT`) older than the newest write of its binary
+  log, and 7 s is shorter than `rpl_semi_sync_master_timeout` in force
+  at that sample (recorded with it): a commit is acknowledged with no
+  ACK only after that timeout, so no fallback fits in the window. That
+  is the fact the record in etcd gave the gate of keel#271
+  when the holder was promoted, so the proof adds no limit to the one
+  that gate names. Otherwise the node stays diverged and alerted as
+  above; the alert names the dump.
+- **The SQL thread stops right after the rejoin** (keel#387): a primary
+  that crashed with an older keel (`sync_binlog = 0`) can hold rows that
+  its binary log lost. The first event of the holder that adds such a
+  row again (error 1062, a duplicate key), or changes a row the node
+  lacks (error 1032), stops the SQL thread. When the rejoin to this same
+  holder connected the node (`/var/lib/keel/database/rejoined`), the
+  node applied only the holder's events since, so the dump of the
+  rejoin and the holder hold everything: `keel database follow` reseeds
+  it from the holder, its schemas dropped after the dump, and alerts
+  once. Any other error, or a stop with no such rejoin, waits for the
+  operator as before.
 
 **The first pairing of a cloud replica (keel 0.23.84).** The headless
 first boot of a cloud mode runs the application's hooks before the role
