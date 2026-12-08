@@ -561,7 +561,7 @@ def _hold(root: str, pair: dbpair.PairState, state: dict, out, runner,
         out(f"database watch: no fallback to asynchronous commits: {why};"
             " the commits wait (keel#413)")
         return True, since
-    problem = dbsemisync.send(mariadb.SEMI_SYNC_BACK, runner)
+    problem = dbsemisync.send(mariadb.SEMI_SYNC_FALLBACK, runner)
     if problem:
         out(f"database watch: the fallback to asynchronous commits failed:"
             f" {problem}")

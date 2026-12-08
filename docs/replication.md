@@ -225,8 +225,11 @@ commits, and a fresh holder takes writes at once after a failover.
 
 `keel database watch` makes the fallback, as for the PostgreSQL pair
 (0054): when the held commits have waited 30 s (no replica connected,
-or one that does not acknowledge), it sets the drop-in's values again,
-the waiting commits end, and the fallback alert goes out. It does this
+or one that does not acknowledge), it sets the drop-in's values again
+and turns `rpl_semi_sync_master_enabled` off and on. A commit that
+already waits keeps the timeout it began with, and the binary log orders
+later commits behind it, so the new values alone release nothing; the
+turn off wakes the waiting commits. Then the fallback alert goes out. It does this
 only while the node carries the VIP on the overlay and its lease has no
 doubt (keel#195). A thawed or cut off holder has neither: the kernel
 took the VIP off the overlay when its lifetime ended. A wait that began

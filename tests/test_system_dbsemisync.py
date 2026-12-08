@@ -117,8 +117,16 @@ class TestTheFallback(unittest.TestCase):
                                          "at": self.ago(30)})
         self.assertFalse(held)
         self.assertIsNone(since)
-        self.assertEqual(server.sent, [mariadb.SEMI_SYNC_BACK])
+        self.assertEqual(server.sent, [mariadb.SEMI_SYNC_FALLBACK])
         self.assertTrue(any("fall back" in one for one in self.lines))
+
+    def test_the_fallback_wakes_the_commits_that_wait(self):
+        # a waiting commit keeps the longest timeout it began with, and
+        # the binary log orders every later commit behind it (CI: 60 s)
+        text = mariadb.SEMI_SYNC_FALLBACK
+        self.assertTrue(text.startswith(mariadb.SEMI_SYNC_BACK))
+        off = text.index("rpl_semi_sync_master_enabled = OFF")
+        self.assertLess(off, text.index("rpl_semi_sync_master_enabled = ON"))
 
     def test_a_holder_without_the_vip_on_the_overlay_never_falls_back(self):
         # the thaw: the kernel took the VIP off when its lifetime ended

@@ -12,7 +12,9 @@ keel (0.23.160) unstable; urgency=medium
     and keel database watch engage it. keel database watch makes the
     fallback after 30 s of held commits that wait, only while the node
     carries the VIP on the overlay with no doubt of its lease, and holds
-    the commits again once the replica is caught up. A replica always
+    the commits again once the replica is caught up. The fallback turns
+    rpl_semi_sync_master_enabled off and on, which wakes the commits
+    that already wait (they keep the timeout they began with). A replica always
     runs with wait_no_slave OFF (REPLICA_DURABLE), and a holder whose
     doubt ended keeps the hold. The position record says alone only when
     a commit can be acknowledged with no copy. docs/replication.md says

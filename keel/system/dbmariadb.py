@@ -167,6 +167,17 @@ SEMI_SYNC_BACK = (
     "SET GLOBAL rpl_semi_sync_master_wait_no_slave = OFF;\n"
     f"SET GLOBAL rpl_semi_sync_master_timeout = {SEMI_SYNC_TIMEOUT_MS};\n"
 )
+# keel#413, the watch's fallback: the values of the drop-in, then
+# semi-synchronous replication turned off and on again. A commit that
+# already waits keeps the timeout it began with (the longest), and the
+# binary log's group commit orders every later commit behind it: in CI a
+# write after the new values alone waited 60 s. Turning the master side
+# off switches the waiting commits off and wakes them; turned on again it
+# waits for nobody until a replica is caught up
+SEMI_SYNC_FALLBACK = SEMI_SYNC_BACK + (
+    "SET GLOBAL rpl_semi_sync_master_enabled = OFF;\n"
+    "SET GLOBAL rpl_semi_sync_master_enabled = ON;\n"
+)
 # keel#413: a holder whose replica is connected and caught up runs with
 # SEMI_SYNC_HOLD, and keel database watch falls back to SEMI_SYNC_BACK
 # (keel.system.dbsemisync). A replica always has SEMI_SYNC_BACK: with
