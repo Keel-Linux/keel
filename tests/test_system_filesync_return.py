@@ -13,6 +13,7 @@
 import json
 import os
 import subprocess
+import tempfile
 import time
 import unittest
 from types import SimpleNamespace
@@ -230,6 +231,22 @@ class TestTheSendBack(ReturnCase):
         self.assertEqual([a[1] for a in self.alerts],
                          [filesync_return.CHECK])
 
+    def test_the_directories_it_makes_belong_to_the_folders_owner(self):
+        # the CI run of keel PR 398: keel (root) made .stversions, the
+        # versioner of syncthing (its own user) could not write there,
+        # and the replica never took a deletion of the primary
+        api = self.folder()
+        info = os.stat(self.top)
+        owned = []
+        with mock.patch.object(filesync_return.os, "chown",
+                               lambda p, u, g: owned.append((p, u, g))):
+            found, _, _ = self.flip("replica", here=Here(), api=api)
+        self.assertIsNone(found.problem, found.lines)
+        held = os.path.join(self.top, ".stversions")
+        stamp = os.path.join(held, os.listdir(held)[0])
+        for one in (held, stamp):
+            self.assertIn((one, info.st_uid, info.st_gid), owned)
+
     def test_the_folders_receive_only_until_the_files_are_held(self):
         api = self.folder()
         self.flip("replica", here=Here(), api=api)
@@ -405,6 +422,33 @@ class TestTheSendBack(ReturnCase):
         self.assertEqual(filesync_return.conflict_name(
             ".htaccess", "20261207-120000"),
             ".htaccess.sync-conflict-20261207-120000-KEELRET")
+
+
+class TestMakeDirs(unittest.TestCase):
+    """The directories keel makes in a folder take the folder's owner"""
+
+    def test_each_missing_directory_takes_the_owner_of_the_nearest_one(self):
+        with tempfile.TemporaryDirectory() as top:
+            os.mkdir(os.path.join(top, "folder"))
+            info = os.stat(os.path.join(top, "folder"))
+            target = os.path.join(top, "folder", ".stversions", "a", "b")
+            owned = []
+            with mock.patch.object(filesync_return.os, "chown",
+                                   lambda p, u, g: owned.append(p)):
+                filesync_return.make_dirs(target)
+            self.assertTrue(os.path.isdir(target))
+            self.assertEqual(owned, [
+                os.path.join(top, "folder", ".stversions"),
+                os.path.join(top, "folder", ".stversions", "a"), target])
+            self.assertEqual(os.stat(target).st_uid, info.st_uid)
+
+    def test_a_directory_that_is_there_is_not_touched(self):
+        with tempfile.TemporaryDirectory() as top:
+            owned = []
+            with mock.patch.object(filesync_return.os, "chown",
+                                   lambda p, u, g: owned.append(p)):
+                filesync_return.make_dirs(top)
+            self.assertEqual(owned, [])
 
 
 class TestTheLag(ReturnCase):

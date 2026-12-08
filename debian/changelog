@@ -25,6 +25,14 @@ keel (0.23.159) unstable; urgency=medium
     (the holder takes its VIP back, keel#360), and a promotion with a
     lag alerts (filesync-lag).
 
+  * keel#383, the send-back: the directories keel makes in a folder
+    (.stversions/keel-returned-<time>/ and the place of a file given
+    back) take the owner of the folder. keel runs as root and syncthing
+    as its own user: a .stversions that root made was a directory
+    syncthing could not write, so its versioner could not keep a file
+    the primary deleted, and the replica never took that deletion (a
+    pull error; seen in CI, the old primary kept post-02.txt).
+
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 14:00:00 +0000
 
 keel (0.23.158) unstable; urgency=medium

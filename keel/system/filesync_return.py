@@ -198,6 +198,30 @@ def _safe(name: str) -> bool:
         name.split("/")[0] != VERSIONS
 
 
+def make_dirs(path: str) -> None:
+    """The directories of `path` that are not there, each made with the
+    owner of the nearest directory that is. keel runs as root and
+    syncthing as its own user: a .stversions that root made is a
+    directory syncthing cannot write, so its versioner could not keep a
+    file that the primary deleted or replaced, and the replica never
+    took that deletion (a pull error, the CI run of keel PR 398)"""
+    missing = []
+    here = os.path.abspath(path)
+    while not os.path.isdir(here):
+        missing.append(here)
+        parent = os.path.dirname(here)
+        if parent == here:
+            break
+        here = parent
+    info = os.stat(here)
+    for one in reversed(missing):
+        try:
+            os.mkdir(one, 0o755)
+        except FileExistsError:
+            continue
+        os.chown(one, info.st_uid, info.st_gid)
+
+
 def hold(root: str, key: str, paths: tuple[str, ...],
          clock: Callable[[], float] = time.time) -> dict:
     """Phase 1: every local change moved into .stversions, then the
@@ -215,7 +239,7 @@ def hold(root: str, key: str, paths: tuple[str, ...],
             if os.path.islink(source) or not os.path.isfile(source):
                 continue
             target = os.path.join(into, name)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
+            make_dirs(os.path.dirname(target))
             os.rename(source, target)
             moved.append(name)
         held[path] = moved
@@ -265,7 +289,7 @@ def conflict_name(name: str, stamp: str) -> str:
 def _copy(source: str, target: str) -> None:
     """A copy that keeps the mode, the times and the owner; written to a
     new name first, so a reader never sees half of it"""
-    os.makedirs(os.path.dirname(target), exist_ok=True)
+    make_dirs(os.path.dirname(target))
     tmp = f"{target}.keel-returned.tmp"
     shutil.copy2(source, tmp)
     info = os.stat(source)
