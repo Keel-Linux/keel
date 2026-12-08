@@ -1,4 +1,4 @@
-keel (0.23.157) unstable; urgency=medium
+keel (0.23.158) unstable; urgency=medium
 
   * keel#391, the parts of the Patroni path of decision 0101 that the
     real test of 2026-12-07 made by hand:
@@ -47,6 +47,22 @@ keel (0.23.157) unstable; urgency=medium
     2026-12-07).
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 16:00:00 +0000
+
+keel (0.23.156) unstable; urgency=medium
+
+  * The comment of keel#386: under a load of 40 to 74, the old holder
+    of a MariaDB pair knew the other member's claim 16 s after it
+    dropped the VIP, and its server stayed writable until the follow
+    behind the lock of keel database watch made it read only, 2 min
+    23 s in all. A background job of the application committed one
+    transaction there, and the node diverged. keel database follow now
+    fences a node whose VIP state names another holder, and whose
+    server is writable, first: before the lock and before any ask of
+    the other member, as the holder in doubt is fenced. A server that
+    is read only already is not touched.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 15:00:00 +0000
+
 
 keel (0.23.155) unstable; urgency=medium
 
