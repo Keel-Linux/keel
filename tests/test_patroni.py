@@ -346,6 +346,166 @@ class TestPlan(unittest.TestCase):
             self.assertTrue(dbpatroni.in_container())
 
 
+class TestLocalGateway(unittest.TestCase):
+    """keel issue 410: a copy that is no etcd voter goes to etcd through
+    a local proxy of the gateways"""
+
+    touch = TestPlan.touch
+    observe = TestPlan.observe
+    actions = TestPlan.actions
+
+    def setUp(self):
+        TestPlan.setUp(self)
+        self.touch(dbpatroni.HAPROXY_BIN)
+
+    def runs(self, actions) -> list:
+        return [one.argv for one in actions if isinstance(one, Run)]
+
+    def written(self, actions) -> dict:
+        return {one.path: one.content for one in actions
+                if isinstance(one, WriteFile)}
+
+    def settle(self, actions) -> None:
+        """Make the files and units of a first apply"""
+        for path, text in self.written(actions).items():
+            self.touch(path, text)
+        for unit in ("patroni@main.service", dbpatroni.GATEWAY):
+            self.touch("etc/systemd/system/multi-user.target.wants/"
+                       + unit)
+        self.touch(dbpatroni.MAIN_START, "disabled\n")
+        self.touch("proc/sys/net/ipv6/ip_nonlocal_bind", "1\n")
+        for path in (dbpatroni.STATE_DIR, patroniconf.ROLE_DIR):
+            os.makedirs(os.path.join(self.root, path), exist_ok=True)
+
+    def test_a_copy_that_is_no_voter_is_not_a_voter(self):
+        patroni = patroni_mapping()
+        self.assertFalse(patroniconf.voter(patroni))
+        self.assertTrue(patroniconf.voter({**patroni, "name": "a2"}))
+        # the same address in another spelling is the same copy
+        self.assertTrue(patroniconf.voter({**patroni, "etcd": {
+            "hosts": ["FD71:8:0::81", "not an address"]}}))
+
+    def test_the_nearest_gateway_serves_and_the_others_are_backups(self):
+        text = patroniconf.gateway_text(patroni_mapping())
+        servers = [line.split() for line in text.splitlines()
+                   if line.strip().startswith("server ")]
+        self.assertEqual([one[2] for one in servers],
+                         [f"[{A2}]:2378", f"[{B1}]:2378",
+                          "[fd71:8::83]:2378"])
+        self.assertEqual([one[-1] for one in servers],
+                         ["check", "backup", "backup"])
+        self.assertIn("bind [::1]:23780", text)
+        # the health of each gateway, with Patroni's client certificate
+        self.assertIn("option httpchk GET /health", text)
+        self.assertIn("load crt main.crt key main.key", text)
+        self.assertIn("crt @patroni/main.crt", text)
+        self.assertIn("verify required ca-file /etc/keel/patroni/ca.crt",
+                      text)
+        self.assertIn("on-marked-down shutdown-sessions", text)
+        self.assertIn("on-marked-up shutdown-backup-sessions", text)
+        # with 60 s, Patroni's watch broke each minute
+        self.assertIn("timeout client 1h", text)
+
+    def test_patroni_s_only_host_is_the_local_gateway(self):
+        text = patroniconf.render(patroni_mapping(), "r", "e", True, [A1],
+                                  local_gateway=True)
+        etcd = yaml.safe_load(text)["etcd3"]
+        self.assertEqual(etcd["hosts"], ["[::1]:23780"])
+        # else Patroni leaves the proxy for the members' own URLs
+        self.assertIs(etcd["use_proxies"], True)
+
+    def test_the_gateway_starts_before_patroni_s_file_names_it(self):
+        actions = self.actions(self.observe())
+        paths = [getattr(one, "path", None) for one in actions]
+        runs = self.runs(actions)
+        start = ("systemctl", "enable", "--now", dbpatroni.GATEWAY)
+        self.assertIn(start, runs)
+        self.assertLess(paths.index(patroniconf.GATEWAY_CONF),
+                        actions.index(next(
+                            one for one in actions
+                            if isinstance(one, Run) and one.argv == start)))
+        self.assertLess(
+            actions.index(next(one for one in actions
+                               if isinstance(one, Run) and one.argv == start)),
+            paths.index("etc/patroni/main.yml"))
+        files = self.written(actions)
+        self.assertEqual(files[dbpatroni.GATEWAY_UNIT],
+                         dbpatroni.GATEWAY_UNIT_TEXT)
+        self.assertEqual(yaml.safe_load(files["etc/patroni/main.yml"])
+                         ["etcd3"]["hosts"], ["[::1]:23780"])
+        self.assertIn(f"-f /{patroniconf.GATEWAY_CONF}",
+                      dbpatroni.GATEWAY_UNIT_TEXT)
+        self.assertIn("keel-patroni-gateway.service",
+                      dbpatroni.DROP_IN_TEXT)
+
+    def test_a_second_apply_leaves_the_gateway_alone(self):
+        self.settle(self.actions(self.observe()))
+        steps = dbpatroni.plan_patroni(self.observe())
+        self.assertEqual(steps[0].changes, 0, steps[0].actions)
+
+    def test_a_new_file_or_certificate_restarts_the_gateway(self):
+        self.settle(self.actions(self.observe()))
+        restart = ("systemctl", "restart", dbpatroni.GATEWAY)
+        self.touch(patroniconf.GATEWAY_CONF, "old")
+        self.assertIn(restart, self.runs(self.actions(self.observe())))
+        self.touch(patroniconf.GATEWAY_CONF,
+                   patroniconf.gateway_text(patroni_mapping(self.secret)))
+        state = self.observe()
+        self.assertNotIn(restart, self.runs(self.actions(state)))
+        due = dbpatroni.PatroniState(**{**state.__dict__,
+                                        "cert_due": True})
+        self.assertIn(restart, self.runs(self.actions(due)))
+
+    def test_a_voter_has_no_local_gateway(self):
+        doc = doc_with({**patroni_mapping(self.secret), "name": "a2"},
+                       self.secret)
+        state = dbpatroni.observe_patroni(self.root, doc, True)
+        actions = self.actions(state)
+        self.assertNotIn(patroniconf.GATEWAY_CONF, self.written(actions))
+        self.assertFalse(any(dbpatroni.GATEWAY in one
+                             for one in self.runs(actions)))
+        self.assertEqual(yaml.safe_load(self.written(actions)[
+            "etc/patroni/main.yml"])["etcd3"]["hosts"][0], f"[{A2}]:2378")
+
+    def test_without_haproxy_patroni_keeps_the_gateways_and_keel_says_so(self):
+        os.remove(os.path.join(self.root, dbpatroni.HAPROXY_BIN))
+        actions = self.actions(self.observe())
+        self.assertNotIn(patroniconf.GATEWAY_CONF, self.written(actions))
+        self.assertTrue(any(isinstance(one, Note) and "410" in one.summary
+                            for one in actions))
+        self.assertEqual(yaml.safe_load(self.written(actions)[
+            "etc/patroni/main.yml"])["etcd3"]["hosts"][0], f"[{A2}]:2378")
+
+    def test_new_etcd_hosts_restart_a_replica_and_not_a_leader(self):
+        # an upgrade: Patroni runs with the remote gateways
+        os.remove(os.path.join(self.root, dbpatroni.HAPROXY_BIN))
+        self.settle(self.actions(self.observe()))
+        self.touch(dbpatroni.HAPROXY_BIN)
+        self.settle(self.actions(self.observe()))
+        before = patroniconf.render(
+            patroni_mapping(self.secret), "s3cret", "s3cret", True, [A1])
+        self.touch("etc/patroni/main.yml", before)
+        restart = ("systemctl", "restart", "patroni@main.service")
+        reload = ("systemctl", "reload", "patroni@main.service")
+        self.touch("var/lib/keel/role",
+                   "role=replica\nreplicates=database\nvip=\n")
+        self.assertIn(restart, self.runs(self.actions(self.observe())))
+        self.touch("var/lib/keel/role",
+                   "role=primary\nreplicates=database\nvip=\n")
+        actions = self.actions(self.observe())
+        self.assertNotIn(restart, self.runs(actions))
+        self.assertIn(reload, self.runs(actions))
+        self.assertIn("next start", actions[-1].summary)
+        os.remove(os.path.join(self.root, "var/lib/keel/role"))
+        self.assertNotIn(restart, self.runs(self.actions(self.observe())))
+        # the same hosts: a reload, as before
+        self.touch("etc/patroni/main.yml", patroniconf.render(
+            patroni_mapping(self.secret), "old", "old", True, [A1],
+            local_gateway=True))
+        self.touch("var/lib/keel/role", "role=replica\n")
+        self.assertIn(reload, self.runs(self.actions(self.observe())))
+
+
 def member(name: str, role: str, host: str) -> dict:
     return {"name": name, "role": role, "host": host}
 

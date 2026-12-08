@@ -1,3 +1,20 @@
+keel (0.23.164) unstable; urgency=medium
+
+  * keel#410: a Patroni copy that is no etcd voter has no gateway of its
+    own. Patroni read etcd's version from the first host only when it
+    started and exited when that host was down (8 restarts in 90 s with
+    the voter of its centre down), and after a failure it stayed on a
+    gateway in the other centre. With haproxy installed, keel now starts
+    keel-patroni-gateway.service on such a copy, a local TCP proxy on
+    [::1]:23780 that sends to the nearest gateway that answers /health
+    and moves back when it is healthy again, and writes it as Patroni's
+    only etcd host. A reload does not change Patroni's etcd hosts, so
+    keel restarts a replica's Patroni when they change; a leader's
+    Patroni gets the new hosts at its next start. Without haproxy,
+    nothing changes and keel says so.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Tue, 08 Dec 2026 18:00:00 +0000
+
 keel (0.23.162) unstable; urgency=medium
 
   * keel#417: a MariaDB replica whose I/O thread stopped on error 1236

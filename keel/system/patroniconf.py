@@ -38,6 +38,21 @@ file of `patroni@<scope>.service` (Debian's unit reads
   `keel-patroni-<scope>` with a password; that user's role holds only
   the keys of its cluster, under NAMESPACE. `use_proxies` keeps Patroni
   on the gateway listeners: etcd's member list names the gRPC ports;
+- **the local gateway of a copy that is no etcd voter** (keel issue
+  410): such a copy has no gateway of its own. Patroni reads etcd's
+  version from its first host only when it starts and exits when that
+  host does not answer, and after a failure it stays on whichever host
+  it moved to, also in the other centre. So when haproxy is installed,
+  Patroni on such a copy has one host only, a TCP proxy on
+  [::1]:LOCAL_GATEWAY_PORT (keel.system.dbpatroni starts it). The proxy
+  sends the TLS stream on unchanged (the members' certificates carry
+  ::1) to the nearest gateway that is healthy: the copies of its centre
+  first, the others as backups. It checks each gateway's /health with
+  Patroni's client certificate each second, so a member that accepts
+  connections but does not serve is left too, and it moves the open
+  streams back when the nearest gateway is healthy again. A proxy that
+  does not run takes the store from Patroni: Patroni demotes as when no
+  member answers;
 - **pg_hba**: the replication user from each copy and from ::1. The
   line from ::1 is required: without it Patroni cannot read the timeline
   of a replica and does not elect (the real test of 0101);
@@ -68,6 +83,8 @@ import yaml
 SCOPE_DIR = "etc/patroni"
 NAMESPACE = "/keel-patroni/"
 GATEWAY_PORT = 2378
+LOCAL_GATEWAY_PORT = 23780
+GATEWAY_CONF = "etc/keel/patroni/gateway.cfg"
 REST_PORT = 8008
 PG_PORT = 5432
 PG_VERSION = "17"
@@ -174,6 +191,62 @@ def nearest_gateways(patroni: dict) -> list[str]:
     return sorted(hosts, key=rank)
 
 
+def voter(patroni: dict) -> bool:
+    """Whether this copy serves an etcd gateway: its address is one of
+    etcd.hosts"""
+    own = ipaddress.ip_address(str(own_copy(patroni)["address"]))
+    return any(_same(one, own) for one in patroni["etcd"]["hosts"])
+
+
+def _same(text, address) -> bool:
+    try:
+        return ipaddress.ip_address(str(text)) == address
+    except ValueError:
+        return False
+
+
+def gateway_text(patroni: dict) -> str:
+    """haproxy's file for the local gateway of a copy that is no voter
+    (keel issue 410). The first of nearest_gateways serves; the others
+    are backups, used one at a time in that order, so all of Patroni's
+    streams go to one member (etcd's auth tokens are of one member).
+    The values are those of the real test of 2026-12-08: a check each
+    second, two failed checks take a gateway out in about 2 s, and a
+    1 h idle time, since with 60 s Patroni's watch broke each minute"""
+    scope = str(patroni["scope"])
+    lines = [
+        "# Written by keel (decision 0101, keel issue 410)",
+        "global",
+        "    user haproxy",
+        "    group haproxy",
+        "crt-store patroni",
+        f"    crt-base /{CLIENT_DIR}",
+        f"    key-base /{CLIENT_DIR}",
+        f"    load crt {scope}.crt key {scope}.key",
+        "defaults",
+        "    mode tcp",
+        "    timeout connect 1s",
+        "    timeout client 1h",
+        "    timeout server 1h",
+        "    timeout check 2s",
+        "    retries 1",
+        "    option redispatch",
+        "listen etcd-gateway",
+        f"    bind [::1]:{LOCAL_GATEWAY_PORT}",
+        "    option httpchk GET /health",
+        '    http-check expect rstring \\"health\\":\\"true\\"',
+        ("    default-server inter 1s fastinter 1s downinter 1s fall 2"
+         f" rise 2 check-ssl verify required ca-file {ETCD_CA}"
+         f" crt @patroni/{scope}.crt on-marked-down shutdown-sessions"
+         " on-marked-up shutdown-backup-sessions"),
+    ]
+    for index, one in enumerate(nearest_gateways(patroni)):
+        backup = " backup" if index else ""
+        lines.append(f"    server g{index} {_host(one, GATEWAY_PORT)}"
+                     f" check{backup}")
+    return "\n".join(lines) + "\n"
+
+
 def allowlist(patroni: dict) -> list[str]:
     """Who may call the unsafe calls of Patroni's REST API: the copies
     and the loopback, each a /128"""
@@ -219,8 +292,16 @@ def pg_hba(patroni: dict) -> list[str]:
     return lines
 
 
+def etcd_hosts(patroni: dict, local_gateway: bool) -> list[str]:
+    """Patroni's etcd3.hosts: the local gateway alone, or the gateways"""
+    if local_gateway:
+        return [_host("::1", LOCAL_GATEWAY_PORT)]
+    return [_host(one, GATEWAY_PORT) for one in nearest_gateways(patroni)]
+
+
 def render(patroni: dict, replication_password: str, etcd_password: str,
-           container: bool, listen: list[str]) -> str:
+           container: bool, listen: list[str],
+           local_gateway: bool = False) -> str:
     """The text of /etc/patroni/<scope>.yml for this node's copy"""
     scope, name = str(patroni["scope"]), str(patroni["name"])
     address = str(own_copy(patroni)["address"])
@@ -241,10 +322,10 @@ def render(patroni: dict, replication_password: str, etcd_password: str,
             "allowlist_include_members": True,
         },
         "etcd3": {
-            "hosts": [_host(one, GATEWAY_PORT)
-                      for one in nearest_gateways(patroni)],
+            "hosts": etcd_hosts(patroni, local_gateway),
             "protocol": "https",
-            # the hosts are the gateway listeners: without this Patroni
+            # the hosts are the gateway listeners, or the local gateway
+            # that is a proxy of them: without this Patroni
             # asks etcd for its members and then uses their client URLs,
             # which speak gRPC only (BadStatusLine in the real test)
             "use_proxies": True,
