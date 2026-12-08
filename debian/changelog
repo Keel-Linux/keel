@@ -1,4 +1,4 @@
-keel (0.23.160) unstable; urgency=medium
+keel (0.23.161) unstable; urgency=medium
 
   * keel#413: a MariaDB holder no longer falls back to asynchronous
     commits by itself. In the integrated gate of 0.23.159 a holder frozen
@@ -21,6 +21,18 @@ keel (0.23.160) unstable; urgency=medium
     how.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Tue, 08 Dec 2026 12:00:00 +0000
+
+keel (0.23.160) unstable; urgency=medium
+
+  * keel#415: a reseed of a MariaDB replica dropped the databases it held
+    with sql_log_bin on, so DROP DATABASE entered this node's binary log.
+    A peer that replicated from this node at that moment (a claim whose
+    promotion was refused, keel#287) applied the drops, and the dump this
+    node then loaded from the peer lacked the databases: both nodes lost
+    them. The stop and the drop now run with sql_log_bin off, as the load
+    and the accounts copy already did.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Tue, 08 Dec 2026 10:10:00 +0000
 
 keel (0.23.159) unstable; urgency=medium
 

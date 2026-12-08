@@ -230,7 +230,11 @@ def _seed(
     if problem:
         return f"{problem}; {KEPT}"
 
-    stop = mariadb.stop_replicating().text
+    # keel#415: the drop never enters this node's binary log. A node
+    # that replicated from this one then (a claim whose promotion was
+    # refused, keel#287) applied the DROP DATABASE, and the dump this
+    # node then loaded from it lacked the databases: both lost them
+    stop = mariadb.NO_BINLOG + mariadb.stop_replicating().text
     if action.drop:
         stop += mariadb.destroy(list(action.drop)).text
     problem = _run(runner, LOCAL_CLIENT, text=stop)
