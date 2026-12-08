@@ -70,6 +70,19 @@ CRL = f"{TLS_DIR}/crl.pem"
 # (Keel-Linux/common, packages/etcd), since the client port wants TLS
 # and a client certificate
 METRICS = "http://[::1]:2381"
+# The JSON gateway, for Patroni alone (decision 0101): Patroni speaks only
+# to it. It is on a listener of its own, so the client port keeps gRPC
+# alone, and it keeps the client certificate required and the CRL.
+# etcd refuses a gateway request whose client certificate carries a
+# common name ("CommonName of client sending a request against gateway
+# will be ignored", tested on etcd 3.5.16): no member's certificate acts
+# through it, and a request is some user's only by its password's token.
+# Patroni's user holds the keys of its cluster alone.
+GATEWAY_PORT = 2378
+
+
+def gateway_url(address: str) -> str:
+    return f"https://[{address}]:{GATEWAY_PORT}"
 DATA_DIR = "/var/lib/etcd/default"
 SYSCTL = "etc/sysctl.d/90-keel-etcd.conf"
 TCP_RETRIES2 = "net.ipv4.tcp_retries2"
@@ -81,9 +94,12 @@ HEADER = ("# Written by keel from /var/lib/keel/etcd (handbook decisions"
           " 0025, 0048);\n# keel spec apply rewrites it.\n")
 
 
-def environment(address: str, cluster: Cluster, crl: bool = True) -> str:
+def environment(address: str, cluster: Cluster, crl: bool = True,
+                gateway: bool = False) -> str:
     """/etc/default/etcd for the member at `address` of `cluster`; with
-    `crl`, the root's CRL checked against every peer and client"""
+    `crl`, the root's CRL checked against every peer and client; with
+    `gateway`, the JSON gateway on a listener of its own for Patroni
+    (GATEWAY_PORT, decision 0101)"""
     initial = ",".join(f"{name(one)}={peer_url(one)}"
                        for one in cluster.addresses())
     values = (
@@ -108,9 +124,11 @@ def environment(address: str, cluster: Cluster, crl: bool = True) -> str:
         ("ETCD_PEER_TRUSTED_CA_FILE", f"/{TRUSTED}"),
         ("ETCD_PEER_CLIENT_CERT_AUTH", "true"),
         ("ETCD_TLS_MIN_VERSION", "TLS1.3"),
-        ("ETCD_ENABLE_GRPC_GATEWAY", "false"),
+        ("ETCD_ENABLE_GRPC_GATEWAY", "true" if gateway else "false"),
         ("ETCD_LISTEN_METRICS_URLS", METRICS),
-    ) + ((("ETCD_CLIENT_CRL_FILE", f"/{CRL}"),
+    ) + ((("ETCD_LISTEN_CLIENT_HTTP_URLS",
+           f"{gateway_url(address)},{gateway_url(LOOPBACK)}"),)
+         if gateway else ()) + ((("ETCD_CLIENT_CRL_FILE", f"/{CRL}"),
           ("ETCD_PEER_CRL_FILE", f"/{CRL}")) if crl else ())
     return HEADER + "".join(f"{key}={value}\n" for key, value in values)
 

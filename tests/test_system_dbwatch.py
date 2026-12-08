@@ -10,6 +10,7 @@ from unittest import mock
 
 from keel.inspect import dbreading
 from keel.system import dbpair, dbwatch
+from keel.system import dbmariadb as mariadb
 
 VIP = "fd00:6b65:f1b::ffff:100"
 PAIR = dbpair.PairState(VIP, "own-key", "peer-key", "fd00:6b65:f1b::2")
@@ -449,3 +450,53 @@ class TestTheStoppedClaim(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTheBinaryLogDurability(unittest.TestCase):
+    """keel#387: the holder syncs its binary log at each commit, the
+    replica does not (its apply was one fsync per transaction: a lag of
+    401 s in the real test). The watch sets it on a pair that an older
+    keel left at sync_binlog 0, at the first run after the upgrade, with
+    no apply"""
+
+    def run_with(self, role: str, read_only: bool, now: str):
+        from keel.inspect.dbreading import Reading, Value
+        sent: list[str] = []
+
+        def runner(argv, **kwargs):
+            if kwargs.get("input"):
+                sent.append(kwargs["input"])
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 0, now, "")
+        pair = dbpair.PairState("fd00::ffff:1", "a", "b", "fd00::2", role,
+                                None)
+        reading = Reading(role=Value(role), read_only=Value(read_only))
+        said: list[str] = []
+        dbwatch.durability(pair, reading, said.append, runner)
+        return sent, said
+
+    def test_a_writable_holder_at_zero_is_set_to_one(self):
+        sent, said = self.run_with("primary", False, "0\t1\n")
+        self.assertEqual(sent, [mariadb.HOLDER_DURABLE])
+        self.assertIn("keel#387", " ".join(said))
+
+    def test_a_writable_holder_at_one_is_left(self):
+        sent, _ = self.run_with("primary", False, "1\t1\n")
+        self.assertEqual(sent, [])
+
+    def test_a_read_only_replica_at_one_is_set_to_zero(self):
+        sent, _ = self.run_with("replica", True, "1\t1\n")
+        self.assertEqual(sent, [mariadb.REPLICA_DURABLE])
+
+    def test_a_replica_at_zero_is_left(self):
+        sent, _ = self.run_with("replica", True, "0\t1\n")
+        self.assertEqual(sent, [])
+
+    def test_a_read_only_holder_is_left(self):
+        """a holder in doubt or at its promotion: follow decides"""
+        sent, _ = self.run_with("primary", True, "0\t1\n")
+        self.assertEqual(sent, [])
+
+    def test_a_server_that_does_not_answer_is_left(self):
+        sent, _ = self.run_with("primary", False, "")
+        self.assertEqual(sent, [])

@@ -1,4 +1,4 @@
-keel (0.23.144) unstable; urgency=medium
+keel (0.23.153) unstable; urgency=medium
 
   * keel#378: the check address of a pair (keel vip serve-check) no
     longer answers 503 on a healthy primary under load. A new psql for
@@ -17,6 +17,165 @@ keel (0.23.144) unstable; urgency=medium
     each change of verdict is one journal line with its reason.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 15:00:00 +0000
+
+keel (0.23.152) unstable; urgency=medium
+
+  * keel#287: keel vip promote (and keel database promote) on a MariaDB
+    node whose server is read only and replicates from nobody (an old
+    primary that has not rejoined the holder) refuses with exit code 24
+    while the node lacks transactions the holder logged; the holder is
+    asked over the overlay, else its position record in etcd is read.
+    --old-primary-gone and --accept-lost-writes are not refused. A
+    replica that streams is not refused (the drain and keel#271 cover
+    it).
+  * keel#287: keel database follow checks a read-only holder that
+    replicates from nobody against the position record, as a replica
+    (keel#271): the record of the other member that names writes this
+    node lacks keeps it read only, with the reason and one alert. Its
+    own record (the take-back of keel#360) does not stop it.
+  * keel#377: a MariaDB holder in doubt (no renewal of its lease that the
+    majority confirmed for 6 s) acknowledged a write alone while its
+    fence waited: a commit that waited for the cut replica's ACK was
+    released when the dump thread to it ended (wait_no_slave OFF), and
+    an account with READ_ONLY ADMIN wrote through read_only until the
+    root lock, late in the run. The write was absent from the new
+    primary. The fence of the doubt now first keeps every commit waiting
+    (rpl_semi_sync_master_wait_no_slave ON, the longest timeout), then
+    takes READ_ONLY ADMIN, then sets read_only while the clients are
+    killed: a killed commit's client gets no OK. The configured values
+    come back, after a kill of the client connections, at the first
+    follow that finds the doubt gone or the node no longer the holder,
+    before it takes writes or replicates.
+  * keel#384: keel database follow on a MariaDB node turned read_only off
+    after a long drain (a planned promote on a loaded node) although the
+    doubt had come during the drain and the other member then claimed:
+    two writers for 14 s. The doubt mark and the proof of the claim (the
+    VIP on wg0) are now read again just before read_only goes off, after
+    the drain (keel.system.dbreadonly.promote's may_write) and after the
+    wait for the replica; in doubt or unproven, nothing is promoted, the
+    I/O thread starts again and the server stays read only.
+  * keel#386: after a stall of the holder (its disk: an etcd fdatasync of
+    28 s), the VIP controller marked its doubt 7 s after the stall, after
+    the calls that open a turn, and after the other member had claimed.
+    The doubt is now decided first in each turn of the holder, from the
+    last confirmed renewal, before any call, and only for the lease the
+    node holds now: the time of an older claim's lease (a move away and
+    back) is no doubt of a new claim (CI, postgres case c).
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 08:00:00 +0000
+
+keel (0.23.151) unstable; urgency=medium
+
+  * keel#387: a node of a MariaDB pair writes its binary log and InnoDB
+    crash safe together: sync_binlog 1 and innodb_flush_log_at_trx_commit
+    1 in the pair's drop-in. A drop-in of an older keel that lacks only
+    these two lines gets them at the next apply, and the running server
+    takes them with SET GLOBAL, with no restart. sync_binlog 1 is for the
+    node that takes writes: keel database follow sets it on the holder
+    in the client of read_only OFF, after the drain (set before it, each
+    event the drain applied synced the binary log), and sets 0 on a
+    replica that replicates (its
+    serial apply with 1 lagged 401 s in the real test); keel database
+    watch sets the value of the role at each run, so a pair of an older
+    keel gets it within 30 s of the package upgrade. An old primary that a
+    rejoin connected to the holder, and whose SQL thread then stopped on
+    a row it already held (1062) or lacked (1032), is reseeded from the
+    holder by keel database follow with no person: the dump of the
+    rejoin is kept, the schemas are dropped after it, and one alert goes
+    out. Any other error, or a stop with no rejoin, waits for the
+    operator as before.
+  * D10 of the real test of keel#387: after a power-off of the MariaDB
+    primary under writes, one transaction that it logged and never
+    acknowledged made its rejoin refuse it as diverged. The old primary
+    now reseeds itself from the holder, its dump kept, only when the
+    errant transactions are its own, and its last local sample while it
+    was writable (keel database position keeps it on its disk) had a
+    replica and semi-synchronous commits, at most 7 s before its newest
+    binary log write, a window shorter than the semi-synchronous timeout
+    in force at the sample (recorded with it): every write it
+    acknowledged then had the replica's ACK. Otherwise it stays diverged
+    as before. The alert names the dump
+    in both cases.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 14:00:00 +0000
+
+keel (0.23.150) unstable; urgency=medium
+
+  * keel#252: keel diff reported derived.monit as drift on a machine
+    whose keel package is not the keel that runs the diff. The appliance
+    gate runs keel diff from keel's main on a published layer whose first
+    boot rendered /etc/keel/monit/keel-manifest.conf with the keel
+    package it holds (trixie-testing); a node just upgraded holds the
+    file of its old keel until the next apply. Each change of the render
+    (0.23.142, the check of the firewall table through systemd-run) then
+    read as drift. The file now names the keel that rendered it (a line
+    "# rendered by keel VERSION" under the header), and keel diff
+    compares only a file of its own version: another version's file, or
+    one with no such line (an older keel), is "not compared" with the
+    reason and the apply that writes it again. A hand edit of a file of
+    the same version is still drift.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 20:00:00 +0000
+
+keel (0.23.149) unstable; urgency=medium
+
+  * keel#352: the unit tests run in CI as 3 shards (tests/shard.py),
+    each with its coverage data; the job "tests" combines them and keeps
+    the gate at 95 percent. It runs always and fails unless every shard
+    passed: Forgejo reports a skipped job as a success, so a red shard
+    must not skip the required check. pyproject.toml sets relative_files
+    for coverage, so the data of the shards combine. No change to keel.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 17:30:00 +0000
+
+keel (0.23.148) unstable; urgency=medium
+
+  * Decision 0101, item 3: the Patroni path for a PostgreSQL database,
+    selected per database by database.server.replication.manager:
+    patroni (default keel: the present pair code stays as it is). keel
+    validates the declared cluster (3 copies, 2 or 3 centres), writes
+    /etc/patroni/<scope>.yml from the spec and starts patroni@<scope>:
+    quorum commit with synchronous_mode_strict, synchronous_node_count 2
+    with two centres and 1 with three, failover_priority 2 in the primary
+    centre, WAL segments of 1 MB (the first write after a move, item 1),
+    the replication line from ::1 in pg_hba, and the watchdog (softdog)
+    on a VM only. keel's own converge, follow and watch stay off such a
+    server.
+  * Patroni's on_role_change callback writes the role under
+    /run/keel/patroni; keel-patroni-role.path runs keel database
+    patroni-role as root: the role file, and the VIP carried by the
+    leader or routed to it. keel database watch does the same every
+    30 s and alerts through the monitor's channels when commits wait for
+    one centre only, again each hour while it lasts, and when it ends.
+  * etcd serves its JSON gateway, which Patroni needs, on a listener of
+    its own (port 2378) on a node that declares a Patroni database.
+    etcd refuses a gateway request with a client certificate that has a
+    common name, so only a password user (keel-patroni-<scope>) acts
+    through it.
+  * Not made by keel yet, and made by hand in the real test: the etcd
+    user keel-patroni-<scope> and its role, Patroni's client certificate
+    without a common name, and the etcd voter set of the 2-centre layout
+    (one voter per centre). The watchdog runs in mode automatic.
+  * From the real test: Patroni keeps to the gateway listeners
+    (use_proxies); keel's drop-in restarts Patroni after a failure (the
+    Debian unit does not); each copy binds the VIP before it carries it;
+    a copy whose Patroni does not answer gives up the VIP when another
+    copy leads; the commit alert needs two runs in a row.
+  * Two centres (0101 point 3, amended 2026-12-07): synchronous_mode
+    true, synchronous_node_count 2, not strict. Every acknowledged write
+    is on all 3 copies while they are up; when copies are out the leader
+    waits for those left, and commits alone when none is left, so the
+    loss of a whole centre moves with no wait. keel alerts "commits in
+    one centre only". Three centres keep the strict quorum.
+  * apply plans only what differs (the directories, the tmpfiles and
+    watchdog files, softdog), and refuses to stop Debian's cluster
+    17/main while it holds a database beyond the three of initdb.
+  * Not done yet: Patroni's REST API (port 8008) has no allowlist and no
+    authentication, so a mesh peer can change its configuration; and
+    keel's firewall (0097) is not opened for 8008, 5432 and 2378
+    between the copies.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
 
 keel (0.23.142) unstable; urgency=medium
 
@@ -500,7 +659,6 @@ keel (0.23.104) unstable; urgency=medium
     reports a peer the spec does not declare.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Wed, 25 Nov 2026 00:00:00 +0000
-
 keel (0.23.103) unstable; urgency=medium
 
   * keel#322: the ruleset loses the init fence rule when the fence is
@@ -2121,7 +2279,6 @@ keel (0.23.13) unstable; urgency=medium
     made from; a rootfs assembled without --template is not checked.
 
  -- Marcos Mendez <mendez.foto@gmail.com>  Fri, 09 Oct 2026 22:30:00 +0000
-
 keel (0.23.12) unstable; urgency=medium
 
   * A member that keel mesh sync adds live is kept with no handshake

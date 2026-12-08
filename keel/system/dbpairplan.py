@@ -132,6 +132,21 @@ def _configuration(server: dict, state: DatabaseState,
         actions.append(Note(f"unchanged ({state.dropin.path}, server id"
                             f" {identity}, a paired node)"))
         return Step(FIELD, tuple(actions))
+    if not mask and state.dropin.readable and \
+            state.dropin.text == mariadb.without_durability(text):
+        # keel#387: an older keel's drop-in lacks only the two settings
+        # of the crash-safe pair; both are dynamic, so the server takes
+        # them now, and a primary that takes writes is not restarted
+        actions += [
+            WriteFile(mariadb.DROPIN, text, DROPIN_MODE, None,
+                      f"write {state.dropin.path}: sync_binlog 1 and"
+                      " innodb_flush_log_at_trx_commit 1, the binary log"
+                      " and InnoDB crash safe together (keel#387)"),
+            RunSql(mariadb.CLIENT, mariadb.DURABLE_NOW,
+                   "set sync_binlog 1 and innodb_flush_log_at_trx_commit 1"
+                   " in the running server, with no restart (keel#387)"),
+        ]
+        return Step(FIELD, tuple(actions))
     actions += mask
     if not dropin_kept:
         actions.append(WriteFile(

@@ -41,6 +41,7 @@ import json
 import os
 import subprocess
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
@@ -65,9 +66,14 @@ SAMPLE_SQL = (
     " (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS"
     " WHERE VARIABLE_NAME = 'RPL_SEMI_SYNC_MASTER_CLIENTS'),"
     " (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS"
-    " WHERE VARIABLE_NAME = 'RPL_SEMI_SYNC_MASTER_STATUS')"
+    " WHERE VARIABLE_NAME = 'RPL_SEMI_SYNC_MASTER_STATUS'),"
+    " @@rpl_semi_sync_master_timeout"
 )
 SAMPLE_QUESTION = mariadb.QUIET_CLIENT + ("--execute", SAMPLE_SQL)
+# this node's own last sample while it was writable, on its disk: the
+# rejoin of keel.system.dbfollow reads it to tell an errant tail that was
+# never acknowledged (D10 of the real test of keel#387)
+LOCAL_SAMPLE = "var/lib/keel/database/position-sample"
 ACCEPT_MARK = "var/lib/keel/database/accept-lost-writes"
 REFUSED = "var/lib/keel/database/promotion-refused"
 CHECK = "database-promotion"
@@ -266,9 +272,11 @@ def distance_lines(here, vip: str, own: str) -> list[str]:
 class Publisher:
     """One turn: a sample of the server, and the record when it changed"""
 
-    def __init__(self, runner, put: Callable[[str], None], own_key: str):
+    def __init__(self, runner, put: Callable[[str], None], own_key: str,
+                 keep: Callable[[str], None] | None = None):
         self.runner = runner
         self.put = put
+        self.keep = keep
         self.own_key = own_key
         self.seen: deque[str] = deque(maxlen=DELAY + 1)
         self.last: str | None = None
@@ -283,9 +291,16 @@ class Publisher:
         if columns is None or columns[1] != "0":
             self.forget()
             return
-        position, _, clients, status = columns
+        position, _, clients, status = columns[:4]
         self.seen.append(position)
         alone = clients == "0" or status != "ON"
+        if self.keep is not None:
+            # the semi-synchronous timeout in force: a commit is
+            # acknowledged with no ACK only after it (the rejoin's proof)
+            timeout = columns[4] if len(columns) > 4 else ""
+            self.keep(json.dumps({
+                "at": time.time(), "alone": alone, "position": position,
+                "timeout_ms": int(timeout) if timeout.isdigit() else None}))
         if len(self.seen) <= DELAY and not alone:
             return
         text = Record(self.seen[0], alone, self.own_key).text()
@@ -301,7 +316,7 @@ class Publisher:
         except (OSError, subprocess.TimeoutExpired):
             return None
         columns = (done.stdout or "").rstrip("\n").split("\t")
-        if done.returncode != 0 or len(columns) != 4:
+        if done.returncode != 0 or len(columns) not in (4, 5):
             return None
         return columns
 
@@ -342,7 +357,9 @@ def serve(here, pair_of: Callable[[], tuple[str, bool] | None],
                 out(NOTHING)
                 return
             if publisher is None:
-                publisher = Publisher(runner, put, own_key(here))
+                publisher = Publisher(runner, put, own_key(here),
+                                      lambda text: keep_sample(here.root,
+                                                               text))
             vip["now"] = found[0]
             if found[1]:
                 publisher.turn()
@@ -356,6 +373,36 @@ def serve(here, pair_of: Callable[[], tuple[str, bool] | None],
                 said["why"] = str(e)
                 err(f"database position: {e}")
         stop.wait(POLL)
+
+
+def keep_sample(root: str, text: str) -> None:
+    """The local sample, written whole (a new file renamed over the old):
+    a sample lost in a crash proves nothing, and the rejoin then refuses"""
+    path = os.path.join(root, LOCAL_SAMPLE)
+    tmp = f"{path}.tmp"
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                          0o600), "w") as fob:
+            fob.write(text + "\n")
+        os.replace(tmp, path)
+    except OSError:
+        # the record in etcd goes on; the rejoin finds an old sample, or
+        # none, and refuses as before
+        return
+
+
+def last_sample(root: str) -> dict | None:
+    try:
+        with open(os.path.join(root, LOCAL_SAMPLE)) as fob:
+            found = json.load(fob)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(found, dict) or \
+            not isinstance(found.get("alone"), bool) or \
+            not isinstance(found.get("at"), (int, float)):
+        return None
+    return found
 
 
 def own_key(here) -> str:
