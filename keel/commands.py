@@ -677,6 +677,24 @@ def database_promote(args) -> int:
             error(refusal)
             return exits.APPLY_NEEDS_ROOT
     gone = getattr(args, "old_primary_gone", False)
+    from keel.system.dbpatroni import patroni_spec
+    patroni = patroni_spec(doc)
+    if patroni is not None:
+        # Patroni elects this database (decision 0101): the move goes
+        # through its REST API, never keel's pair code (keel issue 391)
+        from keel.system import patroniswitch
+        if dry_run:
+            print("database promote: would ask this copy's Patroni for a"
+                  f" {'failover' if gone else 'switchover'} to"
+                  f" {patroni.get('name')}")
+            return exits.OK
+        problem = patroniswitch.promote(patroni, gone)
+        if problem:
+            error(f"database promote: {problem}")
+            return exits.APPLY_FAILED
+        print(f"database promote: Patroni moved the leader to"
+              f" {patroni.get('name')}; keel moves the VIP after it")
+        return exits.OK
     engine = (((doc.get("database") or {}).get("server") or {})
               .get("engine"))
     if gone and not dry_run and engine == "postgresql":

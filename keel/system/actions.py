@@ -382,6 +382,24 @@ class EnsureDatabaseTls:
 
 
 @dataclass(frozen=True)
+class EnsurePatroniCert:
+    """Patroni's client certificate for etcd made or renewed, and the
+    etcd user of its cluster given the spec's password
+    (keel.system.patronicert, keel issue 391): signed by the root here,
+    or asked of its holder over the members' channel"""
+
+    scope: str
+    spec: str | None
+
+    def describe(self) -> str:
+        return (f"make or renew Patroni's client certificate for etcd"
+                f" ({self.scope}, no common name), signed by the mesh's"
+                " root CA (here, or asked of its holder over the members'"
+                f" channel), and give the etcd user keel-patroni-"
+                f"{self.scope} the spec's password")
+
+
+@dataclass(frozen=True)
 class FollowVip:
     """The server made to match the VIP's role (keel.system.dbfollow):
     the primary writable, its replica read only and replicating from it,
@@ -515,7 +533,7 @@ Change = (Run | RunSql | WriteFile | RemoveFile | MakeDir | Symlink
           | LockReplica | UnlockAccounts | PromoteReplica | Attempt
           | AddBouncer | SetBouncerMode | InstallRuleset | RecordState
           | KeepCopy | InstallNginxFile
-          | EnsureDatabaseTls | FollowVip)
+          | EnsureDatabaseTls | EnsurePatroniCert | FollowVip)
 Action = Change | Note | Refuse
 
 

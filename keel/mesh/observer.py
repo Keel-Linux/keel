@@ -117,11 +117,16 @@ def unmark(root: str) -> None:
 
 
 def client_only(root: str, doc: dict | None = None) -> bool:
-    """An observer that is no etcd member. The spec's installation.role
-    decides: `observer` is one, `witness` (a voter) is not, whatever the
-    order of the mark and the join. With no role (a node of before it):
-    marked, and in no cluster; the witness is marked after it is in etcd,
-    so it stays a voter"""
+    """A node that is no etcd member. A Patroni copy that is not the etcd
+    voter of its centre is one, by the spec (one voter per centre,
+    decision 0101, point 3; keel issue 391). Else the spec's
+    installation.role decides: `observer` is one, `witness` (a voter) is
+    not, whatever the order of the mark and the join. With no role (a
+    node of before it): marked, and in no cluster; the witness is marked
+    after it is in etcd, so it stays a voter"""
+    from keel.spec import validate_patroni
+    if validate_patroni.client_only(doc):
+        return True
     from keel.spec.validate_appliance import OBSERVER, WITNESS, declared_role
     role = declared_role(doc or {})
     if role == OBSERVER:

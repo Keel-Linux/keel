@@ -388,6 +388,74 @@ def observer_signed(member: Etcd, csr: str, address: str,
     return found, voters
 
 
+def patroni_issued(member: Etcd, message: etcdmsg.Message, address: str,
+                   key: str) -> Answer:
+    """On the root's holder: Patroni's client certificate for a copy
+    (decision 0101; keel issue 391), for the address the holder knows the
+    sender's own key by; the scope bound to its copies, and the etcd user
+    of the scope given the password of the request. The password is
+    never in a line this node says"""
+    body = message.body
+    try:
+        csr = etcdmsg.csr(body.get("csr"))
+    except ProtocolError as e:
+        raise Refusal(400, str(e)) from None
+    scope, password = body.get("scope"), body.get("password")
+    copies = body.get("copies")
+    if csr is None or not isinstance(scope, str) or \
+            not isinstance(password, str) or not isinstance(copies, list):
+        raise Refusal(400, "a request for Patroni names a request to sign,"
+                      " a scope, its copies and a password")
+    if not same_key(key, message.sender):
+        raise Refusal(403, "Patroni's certificate is asked by the copy it"
+                      " is for, and no other")
+    known = claimed(member, address)
+    if known is None or not same_key(known, message.sender):
+        raise Refusal(403, f"{address} is not the address this node knows"
+                      f" {message.sender} by")
+    try:
+        found = patroni_signed(member, csr, address, key, scope,
+                               tuple(str(one) for one in copies), password)
+    except StateError as e:
+        raise Refusal(403, str(e)) from None
+    except EtcdError as e:
+        raise Refusal(503, f"etcd did not take Patroni's user: {e}") \
+            from None
+    return Answer(200, json.dumps({
+        "grant": etcdmsg.grant_data(found)}).encode())
+
+
+def patroni_signed(member: Etcd, csr: str, address: str, key: str,
+                   scope: str, copies: tuple[str, ...],
+                   password: str) -> etcdstate.Grant:
+    """On the root's holder, for itself or for a copy that asks: the
+    scope kept with its copies, the etcd user given its password and
+    the roles converged, then the certificate. Raises StateError, or
+    EtcdError when etcd does not take the user: then nothing is signed,
+    and the copy asks again at its next apply"""
+    etcdauth.keep_patroni(member.root, scope, address, copies)
+    if etcdstate.cluster(member.root) is None:
+        raise StateError("etcd is not formed here yet: Patroni's user"
+                         " waits for it")
+    client = member.admin()
+    member.err(f"etcd: {etcdauth.patroni_user(client, scope, password)},"
+               f" asked by the copy {address}")
+    for line in etcdauth.reconcile(member, client):
+        member.err(f"etcd: {line}")
+    if not client.auth_enabled():
+        # Patroni logs in with its user, and etcd refuses a login while
+        # its auth is off: Patroni then waits with no error (real test of
+        # 2026-12-07)
+        raise StateError("etcd's auth is off, so Patroni cannot log in"
+                         " with its user: keel mesh etcd reissue on the"
+                         " root's holder turns it on; the copy asks again"
+                         " at its next apply")
+    found = etcdstate.patroni_grant(member.root, csr, address, scope, key)
+    member.err(f"etcd: Patroni's certificate for {address} ({scope})"
+               " signed with the root")
+    return found
+
+
 def pair_bound(member: Etcd, message: etcdmsg.Message, vip: str,
                key: str) -> None:
     """A VIP goes into a database certificate's SANs only on the signed
@@ -443,6 +511,8 @@ def holder(member: Etcd, message: etcdmsg.Message) -> Answer:
         return database_issued(member, message, address, removed)
     if message.kind == etcdmsg.ISSUE and body.get("kind") == "observer":
         return observer_issued(member, message, address, removed)
+    if message.kind == etcdmsg.ISSUE and body.get("kind") == "patroni":
+        return patroni_issued(member, message, address, removed)
     if message.kind == etcdmsg.ISSUE:
         try:
             csr = etcdmsg.csr(body.get("csr"))

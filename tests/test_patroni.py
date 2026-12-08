@@ -222,6 +222,11 @@ class TestPlan(unittest.TestCase):
                      patroniconf.client_cert("main").lstrip("/"),
                      patroniconf.client_key("main").lstrip("/")):
             self.touch(path)
+        # the certificate is not due (tests/test_patroni_parts.py asks it)
+        patcher = mock.patch("keel.system.patronicert.due",
+                             return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def touch(self, path: str, text: str = "") -> None:
         target = os.path.join(self.root, path)
@@ -319,7 +324,6 @@ class TestPlan(unittest.TestCase):
         cases = {
             "not installed": dict(installed=False),
             "a secret": dict(problem="a secret cannot be read: x"),
-            "client certificate": dict(cert_present=False),
         }
         for expected, change in cases.items():
             actions = self.actions(dbpatroni.PatroniState(
@@ -635,7 +639,7 @@ class TestStateAndPlan(unittest.TestCase):
                 planner.plan({}, state)
             except Exception:  # the mock state fails later phases
                 pass
-        plan_patroni.assert_called_once_with("P")
+        plan_patroni.assert_called_once_with("P", None)
 
 
 if __name__ == "__main__":

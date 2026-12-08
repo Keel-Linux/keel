@@ -63,6 +63,7 @@ from keel.manifest.firewall import (
     REPORT,
     Access,
     Allow,
+    Patroni,
     Ruleset,
     exposed,
     file_ssh_ipv6_only,
@@ -261,7 +262,30 @@ def build(doc: dict, resolved: Resolved, state: FirewallState,
                   state.bridges, state=target, ssh=state.ssh_ports,
                   allow=allow_of(doc), fence=state.fence,
                   access=access_of(doc, state.db_engine),
-                  ssh_ipv6_only=narrowed)
+                  ssh_ipv6_only=narrowed, patroni=patroni_of(doc))
+
+
+def patroni_of(doc: dict) -> Patroni | None:
+    """The database that Patroni elects, as the ruleset needs it (keel
+    issue 391); None when the spec declares none"""
+    from keel.spec.validate_patroni import declared_patroni, etcd_voter
+    patroni = declared_patroni(doc)
+    if patroni is None:
+        return None
+    return Patroni(
+        tuple(str(one["address"]) for one in patroni.get("copies") or []
+              if isinstance(one, dict) and one.get("address")),
+        tuple(str(one) for one in patroni.get("clients") or []),
+        etcd_voter(patroni))
+
+
+def units_of(doc: dict, units: frozenset[str]) -> frozenset[str]:
+    """The manifests' units, and patroni.service on a Patroni copy: its
+    REST API and the server it starts are sockets of
+    patroni@<scope>.service, which keel starts from the spec"""
+    if patroni_of(doc) is None:
+        return units
+    return units | {"patroni.service"}
 
 
 def opened_ports(ruleset: Ruleset, doc: dict) -> frozenset:
@@ -270,7 +294,7 @@ def opened_ports(ruleset: Ruleset, doc: dict) -> frozenset:
     return frozenset(ruleset.public) | frozenset(ruleset.mesh) | frozenset(
         ruleset.access) | {
         (item.port, item.protocol) for item in allow_of(doc)} | {
-        (port, "tcp") for port in ruleset.fence}
+        (port, "tcp") for port in ruleset.fence} | frozenset(ruleset.patroni)
 
 
 def choose(doc: dict, resolved: Resolved, state: FirewallState,
@@ -340,12 +364,17 @@ def mesh_context(doc: dict, resolved: Resolved
     mesh = frozenset(port for ports in by_process.values()
                      for port in ports)
     addresses = set(overlay_addresses(doc))
-    vip = (doc.get("appliance") or {}).get("vip")
-    try:
-        if vip:
-            addresses.add(str(ipaddress.ip_interface(str(vip)).ip))
-    except ValueError:
-        pass
+    from keel.spec.validate_patroni import declared_patroni
+    # the VIP of a pair, or the VIP that the leader of a Patroni cluster
+    # carries and its server listens on (keel issue 391)
+    vips = [(doc.get("appliance") or {}).get("vip"),
+            (declared_patroni(doc) or {}).get("vip")]
+    for vip in vips:
+        try:
+            if vip:
+                addresses.add(str(ipaddress.ip_interface(str(vip)).ip))
+        except ValueError:
+            pass
     return mesh, frozenset(addresses)
 
 
@@ -381,7 +410,7 @@ def sorting(doc: dict, resolved: Resolved, state: FirewallState):
     access = access_of(doc, state.db_engine)
     return classify(
         state.listeners or (),
-        declared_units(resolved, doc.get("overlays") or {}),
+        units_of(doc, declared_units(resolved, doc.get("overlays") or {})),
         ssh=state.ssh_ports,
         allow=frozenset((item.port, item.protocol)
                         for item in allow_of(doc)),

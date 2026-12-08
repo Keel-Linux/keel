@@ -137,6 +137,22 @@ class Allow:
 
 
 @dataclass(frozen=True)
+class Patroni:
+    """A database that Patroni elects (decision 0101; keel issue 391):
+    the copies' overlay addresses, the clients' prefixes, and whether
+    this node serves etcd's gateway for Patroni (the etcd voter of its
+    centre)"""
+
+    copies: tuple[str, ...]
+    clients: tuple[str, ...] = ()
+    gateway: bool = False
+
+
+PATRONI_PORTS = (5432, 8008)
+GATEWAY_PORT = 2378
+
+
+@dataclass(frozen=True)
 class Ruleset:
     text: str
     public: tuple[Port, ...]
@@ -151,14 +167,21 @@ class Ruleset:
     access: tuple[Port, ...] = ()
     access_iface: str | None = None
     ssh_ipv6_only: bool = False
+    # the ports opened to the copies and the clients of a Patroni
+    # database (keel issue 391)
+    patroni: tuple[Port, ...] = ()
 
 
 def render(resolved: Resolved, states: dict, wireguard: dict | None,
            bridges: tuple[str, ...] = (), *, state: str = ENFORCE,
            ssh: tuple[int, ...] = (), allow: tuple[Allow, ...] = (),
            fence: tuple[int, ...] = (), access: Access | None = None,
-           ssh_ipv6_only: bool = False) -> Ruleset:
-    """`states` are the spec's overlays, `wireguard` its
+           ssh_ipv6_only: bool = False,
+           patroni: Patroni | None = None) -> Ruleset:
+    """`patroni` the database that Patroni elects, None when there is
+    none: its copies reach 5432 and 8008 on the WireGuard interface, the
+    etcd voter's gateway (2378) too, and its clients reach 5432.
+    `states` are the spec's overlays, `wireguard` its
     network.overlay.wireguard, None when it declares none, and `bridges`
     the machine's bridge interfaces, whose guests get their leases and
     names from the host (BRIDGE_SERVICES). `state` is enforce or report,
@@ -196,6 +219,11 @@ def render(resolved: Resolved, states: dict, wireguard: dict | None,
                          " no network.overlay.wireguard")
         mesh = {}
     opened_mesh = sorted({port for ports in mesh.values() for port in ports})
+    if patroni is not None:
+        # a Patroni server is for its copies and clients alone, never
+        # for each mesh peer (keel issue 391): _patroni opens it
+        opened_mesh = [port for port in opened_mesh
+                       if port != (PATRONI_PORTS[0], "tcp")]
     always = [rule for rule in ALWAYS
               if state == ENFORCE or rule != INVALID]
     rules = always + _access_rules(access, sorted(opened_access))
@@ -207,6 +235,10 @@ def render(resolved: Resolved, states: dict, wireguard: dict | None,
         rules += _rules("ct status dnat ", [(port, "tcp")
                                             for port in sorted(fence)])
     sets = ""
+    opened_patroni: list[Port] = []
+    if iface and patroni is not None:
+        found, opened_patroni = _patroni(iface, patroni)
+        rules += found
     if iface:
         rules += _rules(f'iifname "{iface}" ', opened_mesh)
         # keel mesh sync and the announcement of a new node, between
@@ -248,7 +280,32 @@ def render(resolved: Resolved, states: dict, wireguard: dict | None,
     return Ruleset(text, tuple(sorted(public)), tuple(opened_mesh),
                    tuple(notes), digest, state, tuple(sorted(set(ssh))),
                    tuple(sorted(set(fence))), tuple(sorted(opened_access)),
-                   access.iface if access else None, ssh_ipv6_only)
+                   access.iface if access else None, ssh_ipv6_only,
+                   tuple(opened_patroni))
+
+
+def _patroni(iface: str, patroni: Patroni) -> tuple[list[str], list[Port]]:
+    """The rules of a Patroni database, and the ports they open. On the
+    WireGuard interface, from the copies alone: Patroni's REST API, the
+    server, and the etcd gateway where this node serves it. The
+    clients' prefixes reach the server. The leader's VIP is never a
+    source (keel.mesh.vipnet.carry: a deprecated address), so it is not
+    in the set"""
+    copies = sorted({str(ipaddress.ip_address(one))
+                     for one in patroni.copies})
+    if not copies:
+        return [], []
+    saddr = f'iifname "{iface}" ip6 saddr {_one_or_set(copies)} tcp dport'
+    rules = [f"{saddr} {{ {', '.join(str(one) for one in PATRONI_PORTS)} }}"
+             " accept"]
+    ports = [(one, "tcp") for one in PATRONI_PORTS]
+    if patroni.gateway:
+        rules.append(f"{saddr} {GATEWAY_PORT} accept")
+        ports.append((GATEWAY_PORT, "tcp"))
+    if patroni.clients:
+        rules += _allowed((Allow(PATRONI_PORTS[0], "tcp",
+                                 tuple(patroni.clients)),))
+    return rules, sorted(ports)
 
 
 def _access_rules(access: Access | None, ports: list[Port]) -> list[str]:

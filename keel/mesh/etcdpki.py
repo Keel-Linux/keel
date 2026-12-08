@@ -137,11 +137,14 @@ def root(path: str, mesh_id: str) -> str:
 
 
 def issue(kind: str, issuer_key: str, issuer: str, csr: str, name: str,
-          addresses: tuple[str, ...] = (), days: int | None = None) -> str:
+          addresses: tuple[str, ...] = (), days: int | None = None,
+          common_name: bool = True) -> str:
     """A leaf of `kind` for the key of `csr`, its CN `name`, signed with
     the key at `issuer_key` whose certificate is `issuer` (the root); a
     member certificate carries `addresses` as its IP SANs. Never a CA.
-    Raises PkiError"""
+    Without `common_name`, `name` is the subject's O and the subject has
+    no CN: etcd's gateway refuses a client certificate with a CN (the
+    client certificate of Patroni, decision 0101). Raises PkiError"""
     request_key(csr)
     if kind not in EXTENSIONS or not name or "/" in name or \
             any(ord(one) < 0x20 for one in name):
@@ -161,7 +164,8 @@ def issue(kind: str, issuer_key: str, issuer: str, csr: str, name: str,
             "x509", "-req", "-in", files["csr"], "-CA", files["issuer"],
             "-CAkey", issuer_key, "-set_serial",
             f"0x{secrets.token_hex(16)}", "-days", str(days or LEAF_DAYS),
-            "-subj", f"/CN={name}", "-extfile", files["ext"])
+            "-subj", f"/CN={name}" if common_name else f"/O={name}",
+            "-extfile", files["ext"])
 
 
 def text(certificate: str) -> str:
@@ -189,6 +193,8 @@ def addresses(certificate: str) -> tuple[str, ...]:
 def subject(certificate: str) -> str:
     found = openssl("x509", "-noout", "-subject", "-nameopt", "multiline",
                     data=certificate)
+    if "commonName" not in found:
+        return ""  # Patroni's client certificate has no CN (keel#391)
     return found.split("commonName", 1)[1].split("=", 1)[1].strip()
 
 
