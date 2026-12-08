@@ -107,6 +107,9 @@ SYNC_WAIT_ALERT_S = 10
 # falls back to asynchronous commits (0054, amended 2026-11-06): the
 # MariaDB pair's semi-synchronous timeout (dbmariadb.SEMI_SYNC_TIMEOUT_MS)
 SYNC_FALLBACK_S = 30
+# a wait of held MariaDB commits (keel#413) that began before a gap this
+# long between two runs of the watch (30 s apart) is not counted
+HOLD_GAP_S = 75
 # one constant text, nothing spliced in: the standby's name is
 # dbpostgres.SLOT and the wait SYNC_WAIT_ALERT_S (a unit test keeps
 # them in step)
@@ -181,7 +184,7 @@ def watch(root: str, spec: str, out: Callable[[str], None],
     # ran, or one that no channel took
     dbstopped.alert(root, doc, err)
     if declared_server(doc):
-        reading = semi_sync(root, pair, out, err)
+        reading = semi_sync(root, pair, out, err, doc=doc)
         if not certificate(root, doc, spec, pair, out, err):
             code = exits.APPLY_FAILED
         mismatch = reading is not None and needs_follow(root, pair, reading,
@@ -323,7 +326,7 @@ def needs_follow(root: str, pair: dbpair.PairState, reading,
 
 
 def semi_sync(root: str, pair: dbpair.PairState, out, err,
-              runner=subprocess.run):
+              runner=subprocess.run, doc: dict | None = None):
     """The fallback alerted on its change, on the primary; the server's
     reading, or None
 
@@ -341,7 +344,8 @@ def semi_sync(root: str, pair: dbpair.PairState, out, err,
         out("database watch: no database server; nothing to watch")
         return None
     if reading.semi_sync.known:
-        return _semi_sync_mariadb(root, pair, reading, out, err)
+        return _semi_sync_mariadb(root, pair, reading, out, err, runner,
+                                  doc)
     if "mariadb" in readings:
         out("database watch: semi-synchronous status not readable"
             f" ({reading.semi_sync.problem})")
@@ -469,11 +473,16 @@ def _waited(since: str) -> float:
     return (_now() - began).total_seconds()
 
 
-def commits(values: dict, role: str | None, read_only: bool) -> str:
+def commits(values: dict, role: str | None, read_only: bool,
+            held: bool = False) -> str:
     """What a commit does here, from the semi-synchronous status: WAITS,
     OFF, or NO_REPLICA, where the status variable stays ON (keel#270).
     Only a writable holder acknowledges a commit: a replica has no client
-    by design, and a read-only holder gives an error, not an OK"""
+    by design, and a read-only holder gives an error, not an OK. A held
+    holder (keel#413) acknowledges no commit with no ACK: its commits
+    wait"""
+    if held:
+        return WAITS
     if str(values.get("master", "")).lower() != "on":
         return OFF
     if role == dbpair.PRIMARY and not read_only and \
@@ -483,12 +492,17 @@ def commits(values: dict, role: str | None, read_only: bool) -> str:
 
 
 def _semi_sync_mariadb(root: str, pair: dbpair.PairState, reading,
-                       out, err):
+                       out, err, runner=subprocess.run,
+                       doc: dict | None = None):
     """The fallback to asynchronous replication, on the primary"""
     values = reading.semi_sync.value
     role = pair.role
-    now = commits(values, role, reading.read_only.value is True)
-    before = _read_state(root).get("semi_sync")
+    state = _read_state(root)
+    held, since = False, None
+    if role == dbpair.PRIMARY and reading.read_only.value is False:
+        held, since = _hold(root, pair, state, out, runner, doc)
+    now = commits(values, role, reading.read_only.value is True, held)
+    before = state.get("semi_sync")
     out(f"database watch: role {role or 'unclaimed'}, semi-synchronous"
         f" {now} (was {before or 'unknown'})")
     told = True
@@ -504,12 +518,74 @@ def _semi_sync_mariadb(root: str, pair: dbpair.PairState, reading,
     elif role == dbpair.PRIMARY and fallen and not fell:
         alerting.alert(root, err, BACK, BACK_TEXT.format(
             host=os.uname().nodename, vip=pair.vip), CHECK, "recovery")
-    # not recorded when no channel took it, so the next run tries again
-    if told:
-        _write_state(root, {"semi_sync": now, "role": role,
-                            "at": datetime.now(timezone.utc).strftime(
-                                "%Y-%m-%dT%H:%M:%SZ")})
+    # not recorded when no channel took it, so the next run tries again;
+    # the start of the held commits' wait is kept either way
+    record = {"semi_sync": now if told else before, "role": role,
+              "at": _stamp(_now())}
+    if since:
+        record["since"] = since
+    if told or since != state.get("since"):
+        _write_state(root, record)
     return reading
+
+
+def _hold(root: str, pair: dbpair.PairState, state: dict, out, runner,
+          doc: dict | None) -> tuple[bool, str | None]:
+    """keel#413 on a writable holder: the hold engaged once the replica
+    is caught up, and the fallback to asynchronous commits after
+    dbsemisync.FALLBACK_S of held commits that wait, only while this node
+    carries the VIP with no doubt. Whether the commits are held now, and
+    since when they wait"""
+    from keel.system import dbsemisync
+    said = dbsemisync.hold(runner)
+    if said:
+        out(f"database watch: {said}")
+    found = dbsemisync.read(runner)
+    if found is None or not found.held:
+        return False, None
+    if not found.waits():
+        return True, None
+    since = state.get("since")
+    # a start from before a gap in the runs (a frozen or stopped node)
+    # is not this wait's: it starts again now
+    if not since or _waited(str(state.get("at") or "")) > HOLD_GAP_S:
+        since = _stamp(_now())
+    waited = _waited(since)
+    if waited < dbsemisync.FALLBACK_S:
+        out(f"database watch: the commits wait for the replica"
+            f" ({int(waited)} s of {dbsemisync.FALLBACK_S} s before the"
+            " fallback to asynchronous commits)")
+        return True, since
+    why = _no_fallback(root, pair, doc)
+    if why:
+        out(f"database watch: no fallback to asynchronous commits: {why};"
+            " the commits wait (keel#413)")
+        return True, since
+    problem = dbsemisync.send(mariadb.SEMI_SYNC_BACK, runner)
+    if problem:
+        out(f"database watch: the fallback to asynchronous commits failed:"
+            f" {problem}")
+        return True, since
+    out(f"database watch: no replica acknowledged for {int(waited)} s:"
+        " the commits fall back to asynchronous (keel#413)")
+    return False, None
+
+
+def _no_fallback(root: str, pair: dbpair.PairState,
+                 doc: dict | None) -> str:
+    """Why this holder must not commit alone now, or ''. A thawed or cut
+    off holder has a doubt of its lease (keel#195), or the kernel took the
+    VIP off the overlay when its lifetime ended (keel.mesh.vipnet)"""
+    from keel.mesh import vip as vipstate
+    if vipstate.unconfirmed(root, pair.vip):
+        return "the lease of the VIP has had no renewal the majority" \
+               " confirmed (keel#195)"
+    overlay = (((doc or {}).get("network") or {}).get("overlay") or {}).get(
+        "wireguard") or {}
+    if doc is None or vipnet.carried(wireguard.interface(overlay), pair.vip,
+                                     live.output) is not True:
+        return f"this node does not carry {pair.vip} on the overlay"
+    return ""
 
 
 def _fallback_text(now: str, values: dict, vip: str) -> str:

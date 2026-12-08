@@ -1,3 +1,25 @@
+keel (0.23.160) unstable; urgency=medium
+
+  * keel#413: a MariaDB holder no longer falls back to asynchronous
+    commits by itself. In the integrated gate of 0.23.159 a holder frozen
+    for 32 s came back with no replica connected (the other member had
+    promoted), and with rpl_semi_sync_master_wait_no_slave OFF it
+    acknowledged 7 writes at once that the new primary never had. A
+    writable holder whose replica is connected and caught up now runs
+    with wait_no_slave ON and the longest timeout
+    (keel.system.dbsemisync): a commit ends only with the replica's ACK,
+    or with an error when keel fences the server. keel database follow
+    and keel database watch engage it. keel database watch makes the
+    fallback after 30 s of held commits that wait, only while the node
+    carries the VIP on the overlay with no doubt of its lease, and holds
+    the commits again once the replica is caught up. A replica always
+    runs with wait_no_slave OFF (REPLICA_DURABLE), and a holder whose
+    doubt ended keeps the hold. The position record says alone only when
+    a commit can be acknowledged with no copy. docs/replication.md says
+    how.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Tue, 08 Dec 2026 12:00:00 +0000
+
 keel (0.23.159) unstable; urgency=medium
 
   * keel#383: a failover could make a replica the primary while it lacked

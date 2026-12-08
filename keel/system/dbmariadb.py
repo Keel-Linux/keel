@@ -134,10 +134,7 @@ DURABLE_NOW = (
 # (keel.system.dbfollow), and the drop-in keeps 1 for the boot, where
 # both nodes are read only.
 HOLDER_DURABLE = DURABLE_NOW
-REPLICA_DURABLE = (
-    "SET GLOBAL sync_binlog = 0;\n"
-    "SET GLOBAL innodb_flush_log_at_trx_commit = 1;\n"
-)
+# REPLICA_DURABLE, below the semi-synchronous values it carries
 PAIR_LINES = (
     "log_bin = {binlog}\n"
     "binlog_format = ROW\n"
@@ -170,6 +167,14 @@ SEMI_SYNC_BACK = (
     "SET GLOBAL rpl_semi_sync_master_wait_no_slave = OFF;\n"
     f"SET GLOBAL rpl_semi_sync_master_timeout = {SEMI_SYNC_TIMEOUT_MS};\n"
 )
+# keel#413: a holder whose replica is connected and caught up runs with
+# SEMI_SYNC_HOLD, and keel database watch falls back to SEMI_SYNC_BACK
+# (keel.system.dbsemisync). A replica always has SEMI_SYNC_BACK: with
+# wait_no_slave ON its own apply would wait on its commits
+REPLICA_DURABLE = (
+    "SET GLOBAL sync_binlog = 0;\n"
+    "SET GLOBAL innodb_flush_log_at_trx_commit = 1;\n"
+) + SEMI_SYNC_BACK
 ROLE_HEADER = (
     "# Written by keel database follow (decision 0049). Both nodes of a\n"
     "# pair boot read only: an old primary that crashed must not take a\n"

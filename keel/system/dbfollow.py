@@ -78,7 +78,7 @@ from keel.monitor import alerting
 from keel.network import live, wireguard
 from keel.spec.constants import DEFAULT_PORTS
 from keel.system import dbgtid, dbpair, dbpgrewind, dbposition, dbreadonly
-from keel.system import dbseed, dbtls
+from keel.system import dbseed, dbsemisync, dbtls
 from keel.system import dbmariadb as mariadb
 from keel.system.actions import PromoteReplica, SeedReplica
 from keel.system.database import DRAIN_TIMEOUT, PRIMARY, REPLICA
@@ -322,9 +322,9 @@ def _fence_in_doubt(root: str, spec: str, found: Followed, runner) -> None:
         return
     if pair.role == REPLICA:
         _fence_moved(root, doc, pair, found, runner)
-    if not vipstate.unconfirmed(root, pair.vip) or \
-            dbpair.role_of(pair, str(server.get("role") or "")) != PRIMARY:
-        _semi_sync_back(root, found, runner)
+    holder = dbpair.role_of(pair, str(server.get("role") or "")) == PRIMARY
+    if not vipstate.unconfirmed(root, pair.vip) or not holder:
+        _semi_sync_back(root, found, runner, holder)
         return
     # keel#377: the commits held first, then READ_ONLY ADMIN taken, then
     # read_only while the clients are killed: no commit is released alone
@@ -375,12 +375,24 @@ def _fence_moved(root: str, doc: dict, pair, found: Followed,
               " server was writable" + FENCED)
 
 
-def _semi_sync_back(root: str, found: Followed, runner) -> None:
+def _semi_sync_back(root: str, found: Followed, runner,
+                    holder: bool = False) -> None:
     """The configured semi-synchronous values back, once the doubt is
     gone or the node is no longer the holder (keel#377), before the rest
     of the run makes it writable or has it replicate. The client
-    connections are killed first: a commit still held gets no OK"""
+    connections are killed first: a commit still held gets no OK. A
+    holder whose doubt ended keeps the hold: its commits wait for the
+    replica, and only keel database watch lets it commit alone
+    (keel#413, keel.system.dbsemisync)"""
     if not os.path.exists(os.path.join(root, SEMI_SYNC_HELD)):
+        return
+    if holder:
+        try:
+            os.remove(os.path.join(root, SEMI_SYNC_HELD))
+        except FileNotFoundError:
+            pass
+        found.say("the doubt ended; the commits go on waiting for the"
+                  " replica (keel#413)")
         return
     dbreadonly.kill_clients(runner)
     problem = dbreadonly.send(runner, mariadb.SEMI_SYNC_BACK)
@@ -778,6 +790,11 @@ def _primary(root: str, state: DatabaseState, found: Followed,
         found.say(statements.summary)
     else:
         found.say("unchanged (the primary, writable)")
+    # keel#413: the commits wait for a replica that is caught up, with
+    # no fallback of the engine
+    said = dbsemisync.hold(runner)
+    if said:
+        found.say(said)
     # read only at the next boot too: follow lifts it on the holder
     _write(root, mariadb.ROLE_DROPIN, mariadb.role_dropin_text(),
            DROPIN_MODE)

@@ -205,6 +205,42 @@ a commit on a cut measured 15 s on a real pair, not 30 s
 timeout runs only for a replica that stays connected and does not
 acknowledge, and for a replica that comes back behind.
 
+**The holder holds its commits, and the watch decides the fallback**
+(keel#413). Both forms above come from the engine, at a moment keel does
+not choose. In the integrated gate of keel 0.23.159 a holder was frozen
+for 32 s. The other member promoted during the freeze, so at the thaw no
+replica was connected. With `wait_no_slave = OFF` the old holder
+acknowledged 7 writes at once, about 4 s before keel made it read only.
+The new primary never had them.
+
+So a writable holder whose replica is connected and caught up runs with
+`rpl_semi_sync_master_wait_no_slave = ON` and the longest
+`rpl_semi_sync_master_timeout` (4294967295 ms). `keel database follow`
+and `keel database watch` set them when they see the replica caught up.
+A commit then ends only with the replica's acknowledgement, or with an
+error when keel fences the server. The engine never falls back by
+itself. A replica, and a fresh holder that has no replica yet, keep the
+values of the drop-in: a replica's own apply would otherwise wait on its
+commits, and a fresh holder takes writes at once after a failover.
+
+`keel database watch` makes the fallback, as for the PostgreSQL pair
+(0054): when the held commits have waited 30 s (no replica connected,
+or one that does not acknowledge), it sets the drop-in's values again,
+the waiting commits end, and the fallback alert goes out. It does this
+only while the node carries the VIP on the overlay and its lease has no
+doubt (keel#195). A thawed or cut off holder has neither: the kernel
+took the VIP off the overlay when its lifetime ended. A wait that began
+before a gap of more than 75 s between two runs of the watch starts
+again. When the replica is caught up again, the watch holds the commits
+again.
+
+What is left: a holder that fell back acknowledges writes alone, as
+below, until its replica is caught up. A restart of the holder's server
+takes the drop-in's values until the next follow or watch, at most one
+watch interval. The position record of the holder (keel#271) says
+`alone` only when a commit can be acknowledged with no copy: a held
+holder with no replica is not alone.
+
 In both forms an acknowledged write is on one node only, until the
 replica caught up. The fallback stays, with an alert (the maintainer's
 decision of 2026-11-01, keeping 0031). keel reports it:
