@@ -797,7 +797,10 @@ def agent(root: str, path: str) -> None:
     """In a node's namespace: keel-mesh-members and keel-vip.service,
     and the driver's commands on standard input"""
     def log(line: str) -> None:
-        print(f"{time.time():.3f} {line}", file=sys.stderr, flush=True)
+        # the process's own stderr (agent.log): a command that captures
+        # sys.stderr (dbpromote, diff) took the controller's lines into
+        # its own answer, so k104 kept none of them (keel#409)
+        print(f"{time.time():.3f} {line}", file=sys.__stderr__, flush=True)
     here = vipnode.Here(Node(root, path), utc, log)
     stop, served = threading.Event(), threading.Event()
     members = threading.Thread(target=memberd.serve, args=(
