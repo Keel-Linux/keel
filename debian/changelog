@@ -1,3 +1,17 @@
+keel (0.23.162) unstable; urgency=medium
+
+  * keel#417: a MariaDB replica whose I/O thread stopped on error 1236
+    (the holder's binary log does not hold its position, after the
+    holder was reseeded) had no path to a copy: follow said unchanged,
+    and apply --destroy-local-database changed nothing. Follow now fails
+    with the reason and the command; confirmed, it copies the holder
+    again, the dump of what the node held kept first. Other stops of
+    the I/O thread are left as they are.
+  * keel#409: the netns case k104 keeps what the new holder's VIP
+    controller said from the kill on, with times (test only).
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Tue, 08 Dec 2026 16:30:00 +0000
+
 keel (0.23.161) unstable; urgency=medium
 
   * keel#413: a MariaDB holder no longer falls back to asynchronous

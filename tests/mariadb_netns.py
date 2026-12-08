@@ -1160,6 +1160,25 @@ def lost_while_alone(report: dict, pids: list[int], roots: list[str]) -> None:
     report["k271_log"] = agent_send("A", "followlog")
 
 
+def vip_lines(root: str, since: float, most: int = 40) -> list[str]:
+    """The agent's timed lines about the VIP from `since` on (the agent
+    writes `<time> <line>` to agent.log), at most `most`"""
+    found = []
+    try:
+        with open(os.path.join(root, "agent.log"), errors="replace") as fob:
+            for line in fob:
+                stamp, _, text = line.partition(" ")
+                try:
+                    at = float(stamp)
+                except ValueError:
+                    continue
+                if at >= since and text.startswith("vip "):
+                    found.append(f"{at - since:.2f} {text.strip()[:200]}")
+    except OSError as e:
+        return [f"agent.log: {e.strerror}"]
+    return found[:most]
+
+
 def crashed(report: dict, pids: list[int], roots: list[str]) -> None:
     """keel#104: the primary A crashes (its server killed, its VIP
     helper gone, cut off), B is promoted at a newer epoch with A gone,
@@ -1208,6 +1227,10 @@ def crashed(report: dict, pids: list[int], roots: list[str]) -> None:
     report["k108_downtime"] = downtime(writer, watched, killed_at,
                                        promote_at, promoted_at)
     report["k108_acked_missing"] = acked_missing(writer, agent_send)
+    # keel#409: what B's VIP controller said from the kill on (its
+    # claim, each doubt and each confirmed renewal), with times
+    report["k104_b_vip_lines"] = vip_lines(roots[1], killed_at - 2)
+    report["k104_killed_at"] = round(killed_at, 3)
     report["k104_b_read_only"] = agent_send("B", "sql SELECT @@read_only")
     # what made B read only, if it is: its follows after the promote
     if (report["k104_b_read_only"].get("out") or "").strip() != "0":

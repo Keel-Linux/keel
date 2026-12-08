@@ -305,7 +305,7 @@ class TestAMariadbPairOnAPoorNetwork(unittest.TestCase):
         lags = promoting_follow(self.found["k104_promote"]["out"])
         self.assertLess(lags, dbposition.SAMPLE_TIMEOUT, found)
         self.assertLess(found["writable_after_carried_s"] - lags, 3.0,
-                        (found, lags))
+                        (found, lags, self.found.get("k104_b_vip_lines")))
         # with etcd the old primary's lease must expire before the claim
         # (0049); after the VIP lands, the writes resume within 5 s, the
         # most the maintainer tolerates (keel#148): the client's part adds

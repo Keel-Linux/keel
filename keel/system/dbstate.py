@@ -150,6 +150,24 @@ def sql_stopped(status: File) -> str | None:
     return values.get("Last_SQL_Error") or "no error was recorded"
 
 
+# keel#417: the I/O thread's error for a position the primary's binary
+# log does not hold (ER_MASTER_FATAL_ERROR_READING_BINLOG): a restart of
+# the I/O thread asks for the same position and fails the same way
+POSITION_LOST = "1236"
+
+
+def position_lost(status: File) -> str | None:
+    """The I/O thread's error when it stopped because the primary's
+    binary log does not hold this replica's position, else None. Only an
+    explicit `No` with error 1236 counts"""
+    values = field_lines(status)
+    if values.get("Slave_IO_Running", "").lower() != "no":
+        return None
+    if values.get("Last_IO_Errno", "").strip() != POSITION_LOST:
+        return None
+    return values.get("Last_IO_Error") or f"error {POSITION_LOST}"
+
+
 def replicates_from(status: File, host: str, port: int) -> bool:
     """Whether the status names this endpoint as the primary"""
     values = field_lines(status)
@@ -172,7 +190,8 @@ def needs_copy(server: dict, status: File) -> bool:
         return False
     if not replicates_from(status, host, port):
         return True
-    return sql_stopped(status) is not None
+    return sql_stopped(status) is not None or \
+        position_lost(status) is not None
 
 
 def needs_pg_copy(server: dict, reading: Reading) -> bool:
