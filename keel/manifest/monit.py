@@ -31,6 +31,7 @@ one name. The file is keel.system's to write and include; nothing here
 reads a file.
 """
 
+import re
 from dataclasses import dataclass
 
 from keel.manifest.constants import DEFAULT_EVERY, DEFAULT_RESTART, NEVER
@@ -50,6 +51,10 @@ HEADER = (
     "# (handbook decisions 0040 and 0041); a change made here is"
     " overwritten"
 )
+# the keel that rendered the file (keel#252): keel diff compares only a
+# file that its own version rendered
+VERSION_LINE = "# rendered by keel {version}"
+VERSION_RE = re.compile(r"^# rendered by keel (\S+)$", re.MULTILINE)
 SYSTEMCTL = "/usr/bin/systemctl"
 INDENT = "    "
 HOLD = "for 2 cycles"
@@ -92,7 +97,8 @@ def watched(owned: Owned, states: dict) -> bool:
 def render(resolved: Resolved, states: dict, mesh: str | None,
            notify: tuple[str, ...], cycle: int,
            waiting: dict[str, str] | None = None,
-           firewall: bool = False) -> Rendered:
+           firewall: bool = False,
+           version: str | None = None) -> Rendered:
     """The file, what it watches, and what it could not watch and why
 
     `states` are the spec's overlays; `mesh` the overlay address of
@@ -107,7 +113,11 @@ def render(resolved: Resolved, states: dict, mesh: str | None,
     """
     writer = _Writer(notify, reminder(cycle))
     waiting = waiting or {}
-    blocks, services, notes = [HEADER + "\n"], [], []
+    if version is None:
+        from keel import version as installed
+        version = installed()
+    blocks, services, notes = [HEADER + "\n" + VERSION_LINE.format(
+        version=version) + "\n"], [], []
     processes = {}
     skipped = {}
     for owned in resolved.processes:
@@ -298,3 +308,10 @@ def wanted(doc: dict, included: bool) -> bool:
     """wanted_or_none, with `included` where the spec does not say"""
     found = wanted_or_none(doc)
     return included if found is None else found
+
+
+def rendered_by(text: str | None) -> str | None:
+    """The keel version a file of keel's names; None when it names none
+    (an older keel wrote it, before keel#252)"""
+    found = VERSION_RE.search(text or "")
+    return found.group(1) if found else None
