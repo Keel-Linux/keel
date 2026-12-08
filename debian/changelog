@@ -1,3 +1,20 @@
+keel (0.23.157) unstable; urgency=medium
+
+  * Decision 0103, first part: the spec section object_store (zone,
+    capacity, rpc_secret as a file, peers with address, zone and
+    capacity), only in the cloud modes, with overlays.garage enabled and
+    at least 3 distinct zones. keel spec apply --system writes, after the
+    overlay, the node key that each node derives from the RPC secret and
+    its mesh address (so bootstrap_peers needs no exchange), a copy of
+    the secret for the garage user, /etc/garage.toml as in the real test
+    (3 copies, consistent, SQLite with fsync, RPC and S3 on the mesh
+    address, admin on [::1]:3903) and the local endpoint of Nginx on
+    127.0.0.1:3909, then starts or restarts garage.service. A different
+    node key on a node where Garage ran is refused. keel diff gives the
+    row object_store.files. The layout of the cluster is not applied yet.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 18:00:00 +0000
+
 keel (0.23.156) unstable; urgency=medium
 
   * The comment of keel#386: under a load of 40 to 74, the old holder
