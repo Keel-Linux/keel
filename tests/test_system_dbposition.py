@@ -5,6 +5,7 @@ VIP compares it, by GTID, before it takes writes"""
 
 import contextlib
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -477,3 +478,54 @@ class TestUnitFile(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTheLocalSample(unittest.TestCase):
+    """D10 of the real test of keel#387: each turn of a writable holder
+    keeps its sample on its own disk, for the rejoin's proof"""
+
+    def test_each_writable_turn_keeps_the_sample(self):
+        kept: list[str] = []
+        sample = subprocess.CompletedProcess([], 0, "0-1-100\t0\t1\tON\n",
+                                             "")
+        publisher = dbposition.Publisher(mock.Mock(return_value=sample),
+                                         lambda text: None, "k", kept.append)
+        publisher.turn()
+        found = json.loads(kept[0])
+        self.assertFalse(found["alone"])
+        self.assertEqual(found["position"], "0-1-100")
+
+    def test_the_sample_keeps_the_timeout_in_force(self):
+        kept: list[str] = []
+        sample = subprocess.CompletedProcess(
+            [], 0, "0-1-100\t0\t1\tON\t30000\n", "")
+        dbposition.Publisher(mock.Mock(return_value=sample),
+                             lambda text: None, "k", kept.append).turn()
+        self.assertEqual(json.loads(kept[0])["timeout_ms"], 30000)
+
+    def test_a_read_only_turn_keeps_nothing(self):
+        kept: list[str] = []
+        sample = subprocess.CompletedProcess([], 0, "0-1-100\t1\t1\tON\n",
+                                             "")
+        dbposition.Publisher(mock.Mock(return_value=sample),
+                             lambda text: None, "k", kept.append).turn()
+        self.assertEqual(kept, [])
+
+    def test_the_sample_is_written_and_read_back(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            dbposition.keep_sample(root, json.dumps(
+                {"at": 5.0, "alone": True, "position": "0-1-1"}))
+            self.assertTrue(dbposition.last_sample(root)["alone"])
+            self.assertEqual(oct(os.stat(os.path.join(
+                root, dbposition.LOCAL_SAMPLE)).st_mode & 0o777), "0o600")
+
+    def test_a_sample_that_cannot_be_read_proves_nothing(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIsNone(dbposition.last_sample(root))
+            path = os.path.join(root, dbposition.LOCAL_SAMPLE)
+            os.makedirs(os.path.dirname(path))
+            with open(path, "w") as fob:
+                fob.write("")
+            self.assertIsNone(dbposition.last_sample(root))
