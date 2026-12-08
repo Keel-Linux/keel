@@ -558,6 +558,18 @@ def send_back(report: dict, sync_s: float) -> None:
     found["converged_s"] = wait_until(in_sync, sync_s)
     found["differences"] = {folder: tree_differences(folder)
                             for folder in ("content", "media")}
+    # which side holds what of post-02: B never indexed its removal, or
+    # A's entry won over B's deletion, or A has the deletion still to do
+    found["post02_entries"] = {node: agent_send(node, "entry post-02.txt",
+                                                60) for node in NAMES}
+    found["b_counts"] = agent_send("B", "counts", 60)
+    if found["converged_s"] is None:
+        found["scanned"] = {node: agent_send(node, "scan", 60)
+                            for node in NAMES}
+        found["converged_after_scan_s"] = wait_until(in_sync, 60)
+        found["post02_entries_after_scan"] = {
+            node: agent_send(node, "entry post-02.txt", 60)
+            for node in NAMES}
     found["post02_on_a"] = os.path.exists(os.path.join(ROOTS[0], content,
                                                        "post-02.txt"))
     found["post03"] = [(_text(ROOTS[i], os.path.join(
@@ -766,6 +778,16 @@ def command(words: list[str], root: str, doc: dict, peer, here,
         return {"cleared": True}
     if words[:1] == ["counts"]:
         return {"counts": filesync_api.counts(root, PATHS)}
+    if words[:1] == ["entry"] and len(words) == 2:
+        return entry_of(root, words[1])
+    if words[:1] == ["scan"]:
+        key = filesync_api.key_of(root)
+        try:
+            for path in PATHS:
+                filesync_api.scan(key, path)
+        except (filesync_api.ApiError, TypeError) as e:
+            return {"error": str(e)}
+        return {"scanned": True}
     if words[:1] == ["pair"]:
         said = []
         return {"code": vippromote.pair(here, words[1], said.append),
@@ -774,6 +796,29 @@ def command(words: list[str], root: str, doc: dict, peer, here,
         return {"device": filesync.device_id(root),
                 "peer": ( _text(root, filesync.PEER_FILE) or "").strip()}
     return None
+
+
+def entry_of(root: str, name: str) -> dict:
+    """What syncthing holds of one file of the content folder: the local
+    and the global entry (deleted, version, who changed it last), and
+    the folder's deletions still to do and its pull errors"""
+    key = filesync_api.key_of(root)
+    folder = filesync_io.folder_id(CONTENT)
+    found: dict = {}
+    try:
+        answer = filesync_api.request(
+            key, "GET", f"/rest/db/file?folder={folder}&file={name}")
+        for side in ("local", "global"):
+            one = answer.get(side) or {}
+            found[side] = {k: one.get(k) for k in
+                           ("deleted", "version", "modifiedBy", "size")}
+        status = filesync_api.request(key, "GET",
+                                      f"/rest/db/status?folder={folder}")
+        found["needDeletes"] = status.get("needDeletes")
+        found["pullErrors"] = status.get("pullErrors")
+    except (filesync_api.ApiError, TypeError, AttributeError) as e:
+        found["error"] = str(e)
+    return found
 
 
 def driver() -> None:
