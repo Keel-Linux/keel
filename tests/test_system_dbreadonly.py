@@ -314,14 +314,16 @@ class TestPromote(ReadOnlyTestCase):
         runner.__call__ = call
         return runner
 
-    def promote_spawned(self, answers: dict, code: int = 0):
+    def promote_spawned(self, answers: dict, code: int = 0,
+                        before_writes: str = ""):
         events: list[str] = []
         runner = Runner(answers)
         recording = self.recorded(runner, events)
         clock = Clock()
         problem = dbreadonly.promote(
             self.root, PromoteReplica(60), recording.__call__, clock,
-            clock.sleep, self.spawned(events, code))
+            clock.sleep, self.spawned(events, code),
+            before_writes=before_writes)
         return problem, events, runner
 
     def test_writes_do_not_wait_for_the_io_thread_to_end(self):
@@ -340,6 +342,43 @@ class TestPromote(ReadOnlyTestCase):
         self.assertLess(events.index("writable"),
                         events.index("stop-io ended"))
         self.assertLess(events.index("writable"), events.index("promote"))
+
+    def promote_gated(self, answers: dict, refusal: str | None):
+        events: list[str] = []
+        runner = Runner(answers)
+        recording = self.recorded(runner, events)
+        clock = Clock()
+        problem = dbreadonly.promote(
+            self.root, PromoteReplica(60), recording.__call__, clock,
+            clock.sleep, self.spawned(events), lambda: refusal)
+        return problem, events
+
+    def test_a_refusal_after_the_drain_promotes_nothing(self):
+        """keel#384: the doubt or the loss of the claim during the drain;
+        read_only stays on and the I/O thread starts again"""
+        problem, events = self.promote_gated({
+            "status": (0, status(io="Connecting"), ""),
+            "stopping": (0, "Killing slave\n", "")}, "in doubt")
+        self.assertIn("not promoted: in doubt", problem)
+        self.assertNotIn("writable", events)
+        self.assertNotIn("promote", events)
+
+    def test_a_refusal_in_the_old_order_promotes_nothing(self):
+        problem, events = self.promote_gated({
+            "status": [(0, status(io="Yes", read=900, executed=900), ""),
+                       (0, status(io="Yes", read=900, executed=900), ""),
+                       (0, status(io="Yes", read=950, executed=900), ""),
+                       (0, status(io="No", read=950, executed=950), "")],
+            "stopping": (0, "Killing slave\n", "")}, "in doubt")
+        self.assertIn("not promoted: in doubt", problem)
+        self.assertNotIn("promote", events)
+
+    def test_no_refusal_promotes_as_before(self):
+        problem, events = self.promote_gated({
+            "status": (0, status(io="Connecting"), ""),
+            "stopping": (0, "Killing slave\n", "")}, None)
+        self.assertIsNone(problem, events)
+        self.assertIn("writable", events)
 
     def test_anything_received_after_the_drain_takes_the_old_order(self):
         """The safety review of keel#118: a thread that connects again
@@ -468,6 +507,37 @@ class TestPromote(ReadOnlyTestCase):
         clock = Clock()
         self.assertIsNone(self.promote(runner, clock))
         self.assertEqual(clock.slept, 1)
+
+    def test_the_statements_before_writes_go_after_the_drain(self):
+        """keel#387: sync_binlog 1 set before the drain made each event
+        the SQL thread applied sync the binary log (log_slave_updates),
+        and the drain of an unplanned failover took about 1.5 s more in
+        CI. The holder's statements go with read_only OFF, after the
+        drain, in the same client: one that fails takes no write"""
+        runner = Runner({"status": (0, status(), "")})
+        self.assertIsNone(dbreadonly.promote(
+            self.root, PromoteReplica(60), runner, Clock(), Clock().sleep,
+            before_writes="SET GLOBAL sync_binlog = 1;\n"))
+        self.assertEqual(runner.sent("writable"),
+                         "SET GLOBAL sync_binlog = 1;\n"
+                         "SET GLOBAL read_only = OFF;\n")
+        keys = runner.keys()
+        self.assertGreater(keys.index("writable"),
+                           len(keys) - 1 - keys[::-1].index("status"))
+        self.assertNotIn("sync_binlog", "".join(
+            stdin for key, stdin in runner.calls if key != "writable"))
+
+    def test_the_old_order_sends_the_statements_before_writes_too(self):
+        problem, events, runner = self.promote_spawned({
+            "status": (0, status(io="Connecting"), ""),
+            "stopping": [(0, "Killing slave\n", ""),
+                         (0, "Waiting for the stop lock\n", "")]},
+            before_writes="SET GLOBAL sync_binlog = 1;\n")
+        self.assertIsNone(problem, events)
+        self.assertEqual(runner.sent("promote"),
+                         "STOP SLAVE;\nRESET SLAVE ALL;\n"
+                         "SET GLOBAL sync_binlog = 1;\n"
+                         "SET GLOBAL read_only = OFF;\n")
 
     def test_then_it_forgets_the_primary_and_takes_writes(self):
         runner = Runner({"status": (0, status(), "")})

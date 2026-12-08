@@ -158,6 +158,40 @@ class TestConverge(ApplianceCliCase):
         self.assertIn("derived.monit.included: drift (declared true,"
                       " observed false)", out)
 
+    def test_a_file_another_keel_rendered_is_not_compared(self):
+        """keel#252: the appliance gate runs keel diff from keel's main on
+        a layer whose first boot rendered the file with the keel package
+        it holds; a keel just upgraded on a node does the same until the
+        next apply. The file names the keel that rendered it, and diff
+        compares only a file of its own version"""
+        self.write(spec_text())
+        self.apply()
+        text = self.monit_file()
+        from keel import version
+        self.assertIn(f"# rendered by keel {version()}\n", text)
+        older = text.replace(f"# rendered by keel {version()}",
+                             "# rendered by keel 0.23.121").replace(
+            "/usr/bin/systemd-run --quiet --wait --pipe --collect ", "")
+        with open(join(self.root, MANIFEST_MONIT), "w") as fob:
+            fob.write(older)
+        code, out, _ = self.diff()
+        self.assertEqual(code, 0, out)
+        self.assertIn("derived.monit: not compared (keel 0.23.121 rendered"
+                      " it", out)
+
+    def test_a_file_with_no_version_line_is_an_older_keel_s(self):
+        self.write(spec_text())
+        self.apply()
+        from keel import version
+        text = self.monit_file().replace(
+            f"# rendered by keel {version()}\n", "")
+        with open(join(self.root, MANIFEST_MONIT), "w") as fob:
+            fob.write(text + "check system mine\n")
+        code, out, _ = self.diff()
+        self.assertEqual(code, 0, out)
+        self.assertIn("derived.monit: not compared (an older keel rendered"
+                      " it", out)
+
     def test_a_hand_edit_of_the_file_is_drift(self):
         self.write(spec_text())
         self.apply()

@@ -16,6 +16,7 @@ under /var/lib/keel/vip, and this node's WireGuard key.
 """
 
 import ipaddress
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from keel.inspect.tree import Tree
@@ -56,15 +57,18 @@ class PairState:
         return self.role is not None
 
 
-def observe_pair(root: str, doc: dict) -> PairState | None:
-    """The pair this node is in, or None on a node that declares no VIP"""
+def observe_pair(root: str, doc: dict,
+                 public: Callable | None = None) -> PairState | None:
+    """The pair this node is in, or None on a node that declares no VIP.
+    `public(path)` derives the own key, wgkeys.public by default; the
+    check address passes one that keeps it while the file is unchanged"""
     vip = vipstate.declared(doc)
     if vip is None:
         return None
     tree = Tree(root)
     overlay = ((doc.get("network") or {}).get("overlay") or {}).get(
         "wireguard") or {}
-    own_key = wgkeys.public(tree.path(
+    own_key = (public or wgkeys.public)(tree.path(
         wireguard.key_path(overlay).lstrip("/")))[0] if overlay else None
     problem = ""
     try:

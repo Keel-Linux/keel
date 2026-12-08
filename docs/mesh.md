@@ -1136,7 +1136,12 @@ etcd keys that any election engine can read, keel's pair code or another
 engine.
 
 **Who observes.** A Keel Core node in `cloud_advanced` that is no member
-of a pair (no `appliance.vip`):
+of a pair (no `appliance.vip`). The spec declares it with
+`installation.role` ([docs/spec.md](spec.md)): `witness` (an etcd voter
+that also observes) or `observer` (no etcd member), and `keel spec apply
+--system` marks the node and enables `keel-observer.service`. The role,
+not the order of the mark and the join, makes it a voter or a client.
+On a node with no role, by hand:
 
 - the witness of 0057, an etcd voter: `keel mesh observer enable` after
   it is in etcd;
@@ -1502,6 +1507,18 @@ on the machine. An invite has two processes:
   if it holds any capability. It does TLS 1.3 on the invite's TCP port,
   on every address (IPv6 and IPv4; so a `--port` under 1024 cannot be
   bound), and the checks below.
+
+The listener's unit is bound to the root helper's (`BindsTo=` and
+`After=`): systemd stops the listener when the invite's unit stops, by
+`systemctl stop`, by its `RuntimeMaxSec`, or at the end of the join. The
+helper's own `systemctl stop` of the listener runs in the control group
+that systemd is stopping, and could be killed first: a listener then
+outlived its invite and held the port, and the next invite on that port
+could not bind it. A listener that ends before its invite is used or
+expired is logged as such by the helper (`the listener ended before the
+invite was used or expired; journalctl -u keel-mesh-listen@<id> says
+why`) and the invite as `ended unused before its expiry`, never as
+`expired unused`.
 
 The listener binds the bridge's unix socket, mode 0600, in its own
 RuntimeDirectory, `/run/keel/mesh-listen-<id>`, mode 0700 and its dynamic

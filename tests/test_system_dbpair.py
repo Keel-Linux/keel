@@ -556,6 +556,47 @@ class TestThePairPlan(unittest.TestCase):
         self.assertEqual(only(plan[0], Run), [])
         self.assertIn("a paired node", only(plan[0], Note)[0].summary)
 
+    def test_the_binary_log_and_innodb_are_crash_safe_together(self):
+        """keel#387: with sync_binlog 0 a primary that crashed lost the
+        tail of its binary log that InnoDB kept, and its rejoin stopped
+        on a duplicate key. Both settings at 1 (MariaDB's crash-safe
+        pair) on both nodes"""
+        plan = plan_database(DOC, paired_state(), False, "/s")
+        text = only(plan[0], WriteFile)[1].content
+        self.assertIn("sync_binlog = 1\n", text)
+        self.assertIn("innodb_flush_log_at_trx_commit = 1\n", text)
+
+    def test_an_older_dropin_gets_the_durability_with_no_restart(self):
+        """keel#387: a pair of an older keel gets the two settings at
+        run time and in the drop-in, with no restart of a primary that
+        takes writes"""
+        first = plan_database(DOC, paired_state(), False, "/s")
+        text = only(first[0], WriteFile)[1].content
+        old = "".join(line for line in text.splitlines(keepends=True)
+                      if not line.startswith(("sync_binlog",
+                                              "innodb_flush_log")))
+        plan = plan_database(DOC, paired_state(dropin=old,
+                                               nonlocal_bind="1"), False,
+                             "/s")
+        self.assertEqual([one.content for one in only(plan[0], WriteFile)],
+                         [text])
+        self.assertEqual(only(plan[0], Run), [])
+        sql = only(plan[0], RunSql)
+        self.assertEqual(len(sql), 1)
+        self.assertIn("SET GLOBAL sync_binlog = 1;", sql[0].statements)
+        self.assertIn("SET GLOBAL innodb_flush_log_at_trx_commit = 1;",
+                      sql[0].statements)
+
+    def test_another_change_of_the_dropin_still_restarts(self):
+        first = plan_database(DOC, paired_state(), False, "/s")
+        text = only(first[0], WriteFile)[1].content
+        old = text.replace("slave_net_timeout = 10", "slave_net_timeout = 60")
+        plan = plan_database(DOC, paired_state(dropin=old,
+                                               nonlocal_bind="1"), False,
+                             "/s")
+        self.assertIn(("systemctl", "restart", "mariadb"),
+                      [one.argv for one in only(plan[0], Run)])
+
     def test_the_role_note_names_the_vip_s_role_once_claimed(self):
         plan = plan_database(DOC, paired_state(CLAIMED), True, "/s")
         self.assertIn("the role is the VIP's: replica",

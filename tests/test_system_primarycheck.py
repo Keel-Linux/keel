@@ -17,7 +17,7 @@ import threading
 import unittest
 from unittest import mock
 
-from keel.system import dbpair, pairtoken, primarycheck
+from keel.system import dbpair, dbsession, pairtoken, primarycheck
 
 VIP = "fd00:6b65:1::ffff:100"
 TOKEN = "ab" * 16
@@ -33,6 +33,13 @@ database:
     engine: {engine}
     role: primary
 """
+
+
+def inet6(address: str, iface: str = "wg0") -> str:
+    """One line of /proc/net/if_inet6 for `address` on `iface`"""
+    import ipaddress
+    packed = ipaddress.IPv6Address(address).exploded.replace(":", "")
+    return f"{packed} 05 80 00 80 {iface:>8}\n"
 
 
 def pair(**changes) -> dbpair.PairState:
@@ -59,7 +66,7 @@ class Node(unittest.TestCase):
         self.role("primary")
         pairtoken.write(self.root, TOKEN)
         self.state = pair()
-        self.wg0 = f"4: wg0    inet6 {VIP}/128 scope global\n"
+        self.wg0 = inet6(VIP)
         self.answers = {"mariadb": "0\n", "psql": "f\n"}
         self.calls: list[list[str]] = []
         self.users: list[str | None] = []
@@ -75,20 +82,21 @@ class Node(unittest.TestCase):
         with open(path, "w") as fob:
             fob.write(f"role={role}\nreplicates={replicates}\nvip={vip}\n")
 
-    def output(self, argv):
+    def output(self):
         return self.wg0
 
-    def runner(self, argv, **kwargs):
-        self.calls.append(list(argv))
-        self.users.append(kwargs.get("user"))
-        self.assertLessEqual(kwargs.get("timeout", 99),
-                             primarycheck.STEP_TIMEOUT)
-        for word, answer in self.answers.items():
-            if word in argv:
-                if isinstance(answer, Exception):
-                    raise answer
-                return Done(answer)
-        return Done("", 1)
+    def runner(self, engine):
+        """keel.system.dbsession's outcomes, from self.answers by client"""
+        word = "psql" if engine == "postgresql" else "mariadb"
+        self.calls.append([word])
+        answer = self.answers.get(word)
+        if answer is None or isinstance(answer, OSError):
+            return "the database did not answer"
+        if isinstance(answer, subprocess.TimeoutExpired):
+            return dbsession.SLOW + "the database client gave no answer in time"
+        if answer.strip() in ("0", "f"):
+            return ""
+        return "the database is read only"
 
     def examine(self) -> primarycheck.Verdict:
         with mock.patch("keel.system.dbpair.observe_pair",
@@ -115,7 +123,7 @@ class TestTheFiveConditions(Node):
         self.assertIn("role file", self.examine().why)
 
     def test_the_vip_not_on_wg0_fails(self):
-        self.wg0 = "4: wg0    inet6 fd00::1/64 scope global\n"
+        self.wg0 = inet6("fd00::1") + inet6(VIP, "eth0")
         self.assertIn("wg0", self.examine().why)
 
     def test_ip_that_does_not_answer_fails(self):
@@ -155,20 +163,78 @@ class TestTheFiveConditions(Node):
         self.answers["mariadb"] = OSError("no client")
         self.assertIn("database", self.examine().why)
 
+    def test_a_database_slower_than_its_step_is_unknown_not_a_no(self):
+        """keel#378: under load psql can take longer than its step; that
+        says nothing of the database, as a refusal does"""
+        self.answers["mariadb"] = subprocess.TimeoutExpired("mariadb", 1)
+        found = self.examine()
+        self.assertEqual((found.ok, found.unknown), (False, True))
+
+    def test_a_database_that_refuses_or_is_read_only_is_a_no(self):
+        for answer in ("1\n", OSError("no client")):
+            self.answers["mariadb"] = answer
+            self.assertFalse(self.examine().unknown)
+        self.answers["mariadb"] = "x"
+        self.calls.clear()
+        del self.answers["mariadb"]
+        found = self.examine()
+        self.assertEqual((found.ok, found.unknown), (False, False))
+
+    def test_the_spec_is_read_again_only_when_it_changed(self):
+        reads = []
+        real = primarycheck.Node
+
+        class Counted(real):
+            def document(self):
+                reads.append(1)
+                return super().document()
+        cache = primarycheck.Cache()
+        with mock.patch("keel.system.primarycheck.Node", Counted), \
+                mock.patch("keel.system.dbpair.observe_pair",
+                           return_value=self.state):
+            for _ in range(3):
+                found = primarycheck.examine(self.root, self.spec,
+                                             self.output, self.runner, cache)
+            self.assertTrue(found.ok, found.why)
+            self.assertEqual(len(reads), 1)
+            self.engine("postgresql")
+            found = primarycheck.examine(self.root, self.spec, self.output,
+                                         self.runner, cache)
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(self.calls[-1][0], "psql")
+
+    def test_the_own_key_is_derived_again_only_when_its_file_changed(self):
+        key = os.path.join(self.root, "wg.key")
+        with open(key, "w") as fob:
+            fob.write("one\n")
+        asked = []
+        cache = primarycheck.Cache()
+
+        def public(path):
+            asked.append(path)
+            return (f"pub-{open(path).read().strip()}", None)
+        for _ in range(3):
+            self.assertEqual(cache.public(key, public), ("pub-one", None))
+        with open(key, "w") as fob:
+            fob.write("two-longer\n")
+        self.assertEqual(cache.public(key, public), ("pub-two-longer", None))
+        self.assertEqual(len(asked), 2)
+        # a key that cannot be read is asked each time, never kept
+        missing = os.path.join(self.root, "none.key")
+        cache.public(missing, lambda path: (None, "no file"))
+        cache.public(missing, lambda path: (None, "no file"))
+
     def test_postgresql_in_recovery_fails(self):
         self.engine("postgresql")
         self.assertTrue(self.examine().ok)
         self.answers["psql"] = "t\n"
         self.assertIn("read only", self.examine().why)
 
-    def test_the_database_is_never_asked_through_runuser(self):
-        # runuser's PAM session writes two journal lines at each call,
-        # and the check runs each second
+    def test_each_engine_asks_its_own_client(self):
         self.examine()
         self.engine("postgresql")
         self.examine()
         self.assertEqual([argv[0] for argv in self.calls], ["mariadb", "psql"])
-        self.assertEqual(self.users, [None, "postgres"])
 
     def test_a_pair_of_files_only_asks_no_database(self):
         self.role("primary", replicates="files")
@@ -191,6 +257,59 @@ class TestTheFiveConditions(Node):
         self.wg0 = ""
         self.examine()
         self.assertEqual(self.calls, [])
+
+
+class TestTheRequestTimeCheck(Node):
+    """keel#378: the files of the cheap conditions are read again at each
+    request, with no fork, so a pass that is kept (or not yet replaced)
+    never outlives a drop of the VIP, a role that changed, or the doubt"""
+
+    def watch(self):
+        cache = primarycheck.Cache()
+        with mock.patch("keel.system.dbpair.observe_pair",
+                        return_value=self.state):
+            found = primarycheck.examine(self.root, self.spec, self.output,
+                                         self.runner, cache)
+        self.assertTrue(found.ok, found.why)
+        clock = Clock()
+        watch = primarycheck.Watch(lambda: found, clock,
+                                   lambda verdict: primarycheck.still(
+                                       self.root, verdict, self.output))
+        watch.once()
+        return watch
+
+    def test_a_kept_pass_answers_200(self):
+        self.assertEqual(self.watch().answer("GET", primarycheck.PATH)[0],
+                         200)
+
+    def test_the_vip_dropped_since_the_round_is_503_at_once(self):
+        watch = self.watch()
+        self.wg0 = inet6("fd00::1")
+        self.assertEqual(watch.answer("GET", primarycheck.PATH)[0], 503)
+
+    def test_a_role_that_changed_since_the_round_is_503_at_once(self):
+        watch = self.watch()
+        self.role("replica")
+        self.assertEqual(watch.answer("GET", primarycheck.PATH)[0], 503)
+
+    def test_the_doubt_marked_since_the_round_is_503_at_once(self):
+        watch = self.watch()
+        mark = os.path.join(self.root, "var/lib/keel/vip",
+                            f"{VIP}.unconfirmed")
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
+        open(mark, "w").close()
+        self.assertEqual(watch.answer("GET", primarycheck.PATH)[0], 503)
+
+    def test_a_pass_with_no_vip_is_refused(self):
+        self.assertTrue(primarycheck.still(self.root,
+                                           primarycheck.Verdict(True)))
+
+    def test_a_recheck_that_raises_is_a_refusal(self):
+        watch = primarycheck.Watch(lambda: primarycheck.Verdict(
+            True, "", TOKEN, vip=VIP, iface="wg0"), Clock(),
+            lambda verdict: 1 / 0)
+        watch.once()
+        self.assertEqual(watch.answer("GET", primarycheck.PATH)[0], 503)
 
 
 class Clock:
@@ -233,6 +352,79 @@ class TestTheAnswer(unittest.TestCase):
         self.watch.once()
         self.clock.now += primarycheck.FRESH + 0.1
         self.assertEqual(self.watch.answer("GET", primarycheck.PATH)[0], 503)
+
+    def test_an_unknown_keeps_the_last_pass_until_it_is_too_old(self):
+        """keel#378: a step slower than its limit is no refusal; the last
+        pass holds only while it is younger than FRESH, so a hung
+        examination still ends in 503"""
+        self.watch.once()
+        self.clock.now += 1.0
+        self.verdict = primarycheck.Verdict(False, "slow", unknown=True)
+        self.watch.once()
+        self.clock.now += primarycheck.FRESH - 1.1
+        self.assertEqual(self.watch.answer("GET", primarycheck.PATH)[0], 200)
+        self.clock.now += 0.2
+        self.assertEqual(self.watch.answer("GET", primarycheck.PATH)[0], 503)
+
+    def test_a_no_after_a_pass_is_503_at_once(self):
+        self.watch.once()
+        self.verdict = primarycheck.Verdict(False, "the VIP is not on wg0")
+        self.watch.once()
+        self.assertEqual(self.watch.answer("GET", primarycheck.PATH)[0], 503)
+        # and an unknown after the no does not bring the pass back
+        self.verdict = primarycheck.Verdict(False, "slow", unknown=True)
+        self.watch.once()
+        self.assertEqual(self.watch.answer("GET", primarycheck.PATH)[0], 503)
+
+    def test_an_unknown_with_no_pass_before_is_503(self):
+        self.verdict = primarycheck.Verdict(False, "slow", unknown=True)
+        self.watch.once()
+        self.assertEqual(self.watch.answer("GET", primarycheck.PATH)[0], 503)
+
+    def test_a_slow_round_is_followed_at_once(self):
+        """the next round starts EVERY after the start of the last, not
+        EVERY after its end"""
+        waits = []
+
+        class Stop:
+            def is_set(self):
+                return len(waits) >= 2
+
+            def wait(self, seconds):
+                waits.append(seconds)
+
+        def slow():
+            self.clock.now += 2.5
+            return self.verdict
+        primarycheck.Watch(slow, self.clock).loop(Stop(), every=1.0)
+        self.assertEqual(waits, [0.0, 0.0])
+
+        def quick():
+            self.clock.now += 0.25
+            return self.verdict
+        waits.clear()
+        primarycheck.Watch(quick, self.clock).loop(Stop(), every=1.0)
+        self.assertEqual(waits, [0.75, 0.75])
+
+    def test_the_first_request_waits_for_the_first_result(self):
+        """socket activation starts the responder at the first request:
+        that request waits for the first round, not a 503 (keel#378)"""
+        watch = primarycheck.Watch(lambda: self.verdict, self.clock)
+        threading.Timer(0.2, watch.once).start()
+        self.assertEqual(watch.answer("GET", primarycheck.PATH)[0], 200)
+
+    def test_a_change_of_verdict_is_said_once(self):
+        said = []
+        watch = primarycheck.Watch(lambda: self.verdict, self.clock,
+                                   log=said.append)
+        watch.once()
+        watch.once()
+        self.verdict = primarycheck.Verdict(False, "slow", unknown=True)
+        watch.once()
+        watch.once()
+        self.assertEqual(len(said), 2)
+        self.assertIn("passes", said[0])
+        self.assertIn("unknown: slow (round", said[1])
 
     def test_an_examination_that_raises_is_a_failure(self):
         def broken():

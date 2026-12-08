@@ -1,4 +1,4 @@
-keel (0.23.150) unstable; urgency=medium
+keel (0.23.155) unstable; urgency=medium
 
   * keel#391, the parts of the Patroni path of decision 0101 that the
     real test of 2026-12-07 made by hand:
@@ -47,6 +47,168 @@ keel (0.23.150) unstable; urgency=medium
     2026-12-07).
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 16:00:00 +0000
+
+keel (0.23.154) unstable; urgency=medium
+
+  * The listener of a mesh invite no longer outlives its invite. Seen as
+    a listener that closed 1 s after the first observer join's invite
+    (handbook evidence of keel 0.23.128, run 2), reproduced under
+    stress-ng with invites one after the other: the root helper's own
+    systemctl stop of keel-mesh-listen@<id> ran in the control group of
+    keel-mesh-invite@<id> that systemd was stopping, and was killed in 1
+    stop of 9. The listener then held the port until its invite's
+    expiry, and the next invite on that port could not bind (EADDRINUSE)
+    and ended at once. The listener's unit is now bound to the unit that
+    starts it, keel-mesh-invite@<id> (BindsTo=, After=), so systemd stops
+    it; keel mesh accept, which starts it inline, binds nothing. A
+    listener that ends before its invite is used or expired is logged as
+    such, with the journalctl command, and the invite as ended unused
+    before its expiry, never as expired unused.
+  * The observer role in the spec (decision 0045, section 11, point 2;
+    0101, point 3): installation.role, witness (the etcd voter that also
+    observes the pairs; in production the tie-breaker: an etcd voter,
+    the observer, later a DNS server) or observer (observes, no etcd
+    member, overlays.etcd disabled). cloud_advanced only, on an appliance
+    whose manifest says witness: true, never with appliance.vip. keel
+    spec apply --system writes the observer mark and enables and starts
+    keel-observer.service; keel diff reports a role whose mark or unit is
+    missing; keel inspect takes the role from the emitted spec. The role,
+    not the order of the mark and the join, makes a node a voter or a
+    client, so an installer can apply the spec before the join and a
+    witness stays a voter. keel mesh observer disable is refused while
+    the spec declares a role.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 17:00:00 +0000
+
+keel (0.23.153) unstable; urgency=medium
+
+  * keel#378: the check address of a pair (keel vip serve-check) no
+    longer answers 503 on a healthy primary under load. A new psql for
+    each round took a median of 1.2 s under stress-ng on the BR1 test VM,
+    past the 1 s limit, and each pass of the limit was a refusal: 503 for
+    up to 27 s at a time. Now one database client stays open and gets one
+    query and a marker of the round per round (keel.system.dbsession); a
+    client with no answer within 0.8 s is killed and that round is no
+    refusal: the last pass stays with its own time and still ends at
+    3 s. A stopped, refusing or read-only database is a refusal at once.
+    The spec and the own WireGuard key are read again only when their
+    file changed, and the VIP is read from /proc/net/if_inet6, so a round
+    starts no process. The role file, the VIP on wg0 and the doubt mark
+    are read again at each request. A round longer than 1 s is followed
+    at once; the first request after a start waits for the first round;
+    each change of verdict is one journal line with its reason.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 15:00:00 +0000
+
+keel (0.23.152) unstable; urgency=medium
+
+  * keel#287: keel vip promote (and keel database promote) on a MariaDB
+    node whose server is read only and replicates from nobody (an old
+    primary that has not rejoined the holder) refuses with exit code 24
+    while the node lacks transactions the holder logged; the holder is
+    asked over the overlay, else its position record in etcd is read.
+    --old-primary-gone and --accept-lost-writes are not refused. A
+    replica that streams is not refused (the drain and keel#271 cover
+    it).
+  * keel#287: keel database follow checks a read-only holder that
+    replicates from nobody against the position record, as a replica
+    (keel#271): the record of the other member that names writes this
+    node lacks keeps it read only, with the reason and one alert. Its
+    own record (the take-back of keel#360) does not stop it.
+  * keel#377: a MariaDB holder in doubt (no renewal of its lease that the
+    majority confirmed for 6 s) acknowledged a write alone while its
+    fence waited: a commit that waited for the cut replica's ACK was
+    released when the dump thread to it ended (wait_no_slave OFF), and
+    an account with READ_ONLY ADMIN wrote through read_only until the
+    root lock, late in the run. The write was absent from the new
+    primary. The fence of the doubt now first keeps every commit waiting
+    (rpl_semi_sync_master_wait_no_slave ON, the longest timeout), then
+    takes READ_ONLY ADMIN, then sets read_only while the clients are
+    killed: a killed commit's client gets no OK. The configured values
+    come back, after a kill of the client connections, at the first
+    follow that finds the doubt gone or the node no longer the holder,
+    before it takes writes or replicates.
+  * keel#384: keel database follow on a MariaDB node turned read_only off
+    after a long drain (a planned promote on a loaded node) although the
+    doubt had come during the drain and the other member then claimed:
+    two writers for 14 s. The doubt mark and the proof of the claim (the
+    VIP on wg0) are now read again just before read_only goes off, after
+    the drain (keel.system.dbreadonly.promote's may_write) and after the
+    wait for the replica; in doubt or unproven, nothing is promoted, the
+    I/O thread starts again and the server stays read only.
+  * keel#386: after a stall of the holder (its disk: an etcd fdatasync of
+    28 s), the VIP controller marked its doubt 7 s after the stall, after
+    the calls that open a turn, and after the other member had claimed.
+    The doubt is now decided first in each turn of the holder, from the
+    last confirmed renewal, before any call, and only for the lease the
+    node holds now: the time of an older claim's lease (a move away and
+    back) is no doubt of a new claim (CI, postgres case c).
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 08:00:00 +0000
+
+keel (0.23.151) unstable; urgency=medium
+
+  * keel#387: a node of a MariaDB pair writes its binary log and InnoDB
+    crash safe together: sync_binlog 1 and innodb_flush_log_at_trx_commit
+    1 in the pair's drop-in. A drop-in of an older keel that lacks only
+    these two lines gets them at the next apply, and the running server
+    takes them with SET GLOBAL, with no restart. sync_binlog 1 is for the
+    node that takes writes: keel database follow sets it on the holder
+    in the client of read_only OFF, after the drain (set before it, each
+    event the drain applied synced the binary log), and sets 0 on a
+    replica that replicates (its
+    serial apply with 1 lagged 401 s in the real test); keel database
+    watch sets the value of the role at each run, so a pair of an older
+    keel gets it within 30 s of the package upgrade. An old primary that a
+    rejoin connected to the holder, and whose SQL thread then stopped on
+    a row it already held (1062) or lacked (1032), is reseeded from the
+    holder by keel database follow with no person: the dump of the
+    rejoin is kept, the schemas are dropped after it, and one alert goes
+    out. Any other error, or a stop with no rejoin, waits for the
+    operator as before.
+  * D10 of the real test of keel#387: after a power-off of the MariaDB
+    primary under writes, one transaction that it logged and never
+    acknowledged made its rejoin refuse it as diverged. The old primary
+    now reseeds itself from the holder, its dump kept, only when the
+    errant transactions are its own, and its last local sample while it
+    was writable (keel database position keeps it on its disk) had a
+    replica and semi-synchronous commits, at most 7 s before its newest
+    binary log write, a window shorter than the semi-synchronous timeout
+    in force at the sample (recorded with it): every write it
+    acknowledged then had the replica's ACK. Otherwise it stays diverged
+    as before. The alert names the dump
+    in both cases.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 14:00:00 +0000
+
+keel (0.23.150) unstable; urgency=medium
+
+  * keel#252: keel diff reported derived.monit as drift on a machine
+    whose keel package is not the keel that runs the diff. The appliance
+    gate runs keel diff from keel's main on a published layer whose first
+    boot rendered /etc/keel/monit/keel-manifest.conf with the keel
+    package it holds (trixie-testing); a node just upgraded holds the
+    file of its old keel until the next apply. Each change of the render
+    (0.23.142, the check of the firewall table through systemd-run) then
+    read as drift. The file now names the keel that rendered it (a line
+    "# rendered by keel VERSION" under the header), and keel diff
+    compares only a file of its own version: another version's file, or
+    one with no such line (an older keel), is "not compared" with the
+    reason and the apply that writes it again. A hand edit of a file of
+    the same version is still drift.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 20:00:00 +0000
+
+keel (0.23.149) unstable; urgency=medium
+
+  * keel#352: the unit tests run in CI as 3 shards (tests/shard.py),
+    each with its coverage data; the job "tests" combines them and keeps
+    the gate at 95 percent. It runs always and fails unless every shard
+    passed: Forgejo reports a skipped job as a success, so a red shard
+    must not skip the required check. pyproject.toml sets relative_files
+    for coverage, so the data of the shards combine. No change to keel.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 17:30:00 +0000
 
 keel (0.23.148) unstable; urgency=medium
 

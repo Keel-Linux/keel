@@ -119,12 +119,20 @@ def unmark(root: str) -> None:
 def client_only(root: str, doc: dict | None = None) -> bool:
     """A node that is no etcd member. A Patroni copy that is not the etcd
     voter of its centre is one, by the spec (one voter per centre,
-    decision 0101, point 3; keel issue 391). An observer is one: marked,
-    and in no cluster. The witness is marked after it is in etcd, so it
-    stays a voter"""
+    decision 0101, point 3; keel issue 391). Else the spec's
+    installation.role decides: `observer` is one, `witness` (a voter) is
+    not, whatever the order of the mark and the join. With no role (a
+    node of before it): marked, and in no cluster; the witness is marked
+    after it is in etcd, so it stays a voter"""
     from keel.spec import validate_patroni
     if validate_patroni.client_only(doc):
         return True
+    from keel.spec.validate_appliance import OBSERVER, WITNESS, declared_role
+    role = declared_role(doc or {})
+    if role == OBSERVER:
+        return True
+    if role == WITNESS:
+        return False
     return marked(root) and etcdstate.cluster(root) is None
 
 
@@ -608,7 +616,15 @@ def enable(member, out: Callable[[str], None]) -> int:
 
 
 def disable(member, out: Callable[[str], None]) -> int:
-    """keel mesh observer disable: the rounds stop and the keys go"""
+    """keel mesh observer disable: the rounds stop and the keys go; not
+    while the spec declares the role, which apply would turn on again"""
+    from keel.spec.validate_appliance import declared_role
+    role = declared_role(member.node.document())
+    if role is not None:
+        out(f"Error: the spec declares installation.role: {role}, and keel"
+            " spec apply --system would turn the observer on again: take"
+            " the role out of the spec first")
+        return exits.USAGE
     unmark(member.root)
     stop_unit(out)
     out("observer: disabled")

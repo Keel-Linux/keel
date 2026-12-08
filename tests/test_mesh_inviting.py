@@ -173,7 +173,9 @@ class TestServe(Case):
                          exits.APPLY_FAILED)
         self.assertIn("Address in use", self.err[1])
         self.assertFalse(os.path.exists(self.file()))
-        self.assertIn("expired unused", self.err[-1])
+        # not an expiry: the listener did not serve (keel#240's run 2)
+        self.assertIn("ended unused before its expiry", self.err[-1])
+        self.assertNotIn("expired unused", self.err[-1])
         self.assertEqual(self.announced, [])
 
     def test_another_invite_on_the_port_keeps_it_open(self):

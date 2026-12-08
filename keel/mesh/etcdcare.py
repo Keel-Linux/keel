@@ -394,7 +394,7 @@ def report(etcd: Etcd, live: bool = True) -> dict:
 
 def _client(etcd: Etcd) -> bool:
     from keel.mesh import observer
-    return observer.client_only(etcd.root)
+    return observer.client_only(etcd.root, etcd.node.document())
 
 
 PATRONI_CLIENT = ("etcd: this copy of a Patroni database is no etcd voter"
