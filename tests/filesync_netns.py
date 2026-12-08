@@ -264,6 +264,36 @@ def seed(root: str) -> None:
         fob.write("not replicated\n")
 
 
+def tree_files(root: str, folder: str) -> dict[str, str]:
+    """Each replicated file under a path and the digest of its content,
+    with the exclusions of tree_hash"""
+    base = os.path.join(root, "var/www/blog", folder)
+    files = {}
+    for where, dirs, names in os.walk(base):
+        dirs[:] = [d for d in dirs if d not in (".stversions", "cache")]
+        for name in names:
+            if name in (".stignore", ".stfolder") or CONFLICT in name:
+                continue
+            path = os.path.join(where, name)
+            try:
+                with open(path, "rb") as fob:
+                    files[os.path.relpath(path, base)] = \
+                        hashlib.sha256(fob.read()).hexdigest()[:12]
+            except FileNotFoundError:
+                files[os.path.relpath(path, base)] = "changing"
+    return files
+
+
+def tree_differences(folder: str) -> list[str]:
+    """What differs between A and B under a path: NAME (A only), NAME
+    (B only), NAME (content)"""
+    a, b = tree_files(ROOTS[0], folder), tree_files(ROOTS[1], folder)
+    return sorted([f"{n} (A only)" for n in a.keys() - b.keys()] +
+                  [f"{n} (B only)" for n in b.keys() - a.keys()] +
+                  [f"{n} (content)" for n in a.keys() & b.keys()
+                   if a[n] != b[n]])
+
+
 def tree_hash(root: str, folder: str) -> str:
     """The checksums of every replicated file under a path, as a digest:
     syncthing's own markers and versions are this node's alone, and the
@@ -480,6 +510,10 @@ def send_back(report: dict, sync_s: float) -> None:
     found["a_primary"] = flip("A", "primary")
     found["b_replica"] = flip("B", "replica")
     found["baseline_s"] = wait_until(in_sync, sync_s)
+    # the conflict copies of the cases before this one stay: only the
+    # copies this case makes are its own
+    before = [set(one for one in os.listdir(os.path.join(ROOTS[i], content))
+                  if CONFLICT in one) for i in (0, 1)]
     for n in (1, 2):
         etcd_netns.leg(f"to{n}", "100%")
     with open(os.path.join(ROOTS[0], a_only), "w") as fob:
@@ -522,6 +556,8 @@ def send_back(report: dict, sync_s: float) -> None:
     found["reached_s"] = wait_until(
         lambda: os.path.exists(os.path.join(ROOTS[1], a_only)), sync_s)
     found["converged_s"] = wait_until(in_sync, sync_s)
+    found["differences"] = {folder: tree_differences(folder)
+                            for folder in ("content", "media")}
     found["post02_on_a"] = os.path.exists(os.path.join(ROOTS[0], content,
                                                        "post-02.txt"))
     found["post03"] = [(_text(ROOTS[i], os.path.join(
@@ -529,7 +565,8 @@ def send_back(report: dict, sync_s: float) -> None:
     found["post04"] = [(_text(ROOTS[i], os.path.join(
         content, "post-04.txt")) or "").strip() for i in (0, 1)]
     found["conflicts"] = [sorted(one for one in os.listdir(
-        os.path.join(ROOTS[i], content)) if CONFLICT in one) for i in (0, 1)]
+        os.path.join(ROOTS[i], content))
+        if CONFLICT in one and one not in before[i]) for i in (0, 1)]
     found["a_counts"] = clean_counts("A", COUNTS_S)
     report["send_back"] = found
 
