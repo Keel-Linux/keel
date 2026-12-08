@@ -25,6 +25,7 @@ from keel.system.monstate import MonitorState, observe_monitor
 from keel.system.netstate import NetworkState, observe_network
 from keel.system.accstate import AccessState, observe_access
 from keel.system.ovstate import OverlayState, observe_overlay
+from keel.system.observerrole import ObserverState, observe_observer
 from keel.system.trusted import TrustedState, observe_trusted
 
 LOCALE_GEN = "etc/locale.gen"
@@ -107,6 +108,7 @@ class SystemState:
     access: AccessState | None = None
     appliance: ApplianceState | None = None
     trusted: TrustedState | None = None
+    observer: ObserverState | None = None
 
 
 def observe(root: str, doc: dict, start: bool = False,
@@ -168,6 +170,7 @@ def observe(root: str, doc: dict, start: bool = False,
         access=observe_access(root, doc),
         appliance=observe_appliance(root, doc, start, spec),
         trusted=observe_trusted(root),
+        observer=observe_observer(root),
     )
 
 

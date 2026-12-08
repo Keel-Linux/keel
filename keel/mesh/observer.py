@@ -116,9 +116,18 @@ def unmark(root: str) -> None:
         pass
 
 
-def client_only(root: str) -> bool:
-    """An observer that is no etcd member: marked, and in no cluster. The
-    witness is marked after it is in etcd, so it stays a voter"""
+def client_only(root: str, doc: dict | None = None) -> bool:
+    """An observer that is no etcd member. The spec's installation.role
+    decides: `observer` is one, `witness` (a voter) is not, whatever the
+    order of the mark and the join. With no role (a node of before it):
+    marked, and in no cluster; the witness is marked after it is in etcd,
+    so it stays a voter"""
+    from keel.spec.validate_appliance import OBSERVER, WITNESS, declared_role
+    role = declared_role(doc or {})
+    if role == OBSERVER:
+        return True
+    if role == WITNESS:
+        return False
     return marked(root) and etcdstate.cluster(root) is None
 
 
@@ -580,13 +589,14 @@ def refusal(doc: dict) -> str | None:
 
 def enable(member, out: Callable[[str], None]) -> int:
     """keel mesh observer enable"""
-    problem = refusal(member.node.document())
+    doc = member.node.document()
+    problem = refusal(doc)
     if problem:
         out(f"Error: {problem}")
         return exits.USAGE
     mark(member.root)
     out("observer: enabled" + (" (no etcd member: it joins etcd as a"
-                               " client)" if client_only(member.root)
+                               " client)" if client_only(member.root, doc)
                                else ""))
     if identity.read(member.root) is not None:
         try:
@@ -601,7 +611,15 @@ def enable(member, out: Callable[[str], None]) -> int:
 
 
 def disable(member, out: Callable[[str], None]) -> int:
-    """keel mesh observer disable: the rounds stop and the keys go"""
+    """keel mesh observer disable: the rounds stop and the keys go; not
+    while the spec declares the role, which apply would turn on again"""
+    from keel.spec.validate_appliance import declared_role
+    role = declared_role(member.node.document())
+    if role is not None:
+        out(f"Error: the spec declares installation.role: {role}, and keel"
+            " spec apply --system would turn the observer on again: take"
+            " the role out of the spec first")
+        return exits.USAGE
     unmark(member.root)
     stop_unit(out)
     out("observer: disabled")
@@ -612,7 +630,8 @@ def status(member, out: Callable[[str], None]) -> int:
     """keel mesh observer status"""
     root = member.root
     out(f"observer: {'enabled' if marked(root) else 'disabled'}"
-        + (", no etcd member" if client_only(root) else ""))
+        + (", no etcd member" if client_only(root, member.node.document())
+           else ""))
     found = etcdpki.blocks(etcdstate.read(root, CERT) or "")
     if found:
         out(f"certificate: {etcdpki.subject(found[0])}, until"

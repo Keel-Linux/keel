@@ -74,10 +74,10 @@ class TestStructure(unittest.TestCase):
     def test_unknown_keys_are_errors(self):
         found = validate_appliance({
             "appliance": {"name": "core", "version": 2},
-            "installation": {"mode": "simple", "role": "primary"},
+            "installation": {"mode": "simple", "zone": "a"},
         })
         self.assertEqual(found, ["appliance.version: unknown key",
-                                 "installation.role: unknown key"])
+                                 "installation.zone: unknown key"])
 
     def test_the_mode_is_one_of_the_three(self):
         self.assertEqual(
@@ -426,3 +426,62 @@ class TestAgainstInstalledManifests(ManifestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def advanced(role, etcd="enabled", **appliance):
+    return {"appliance": {"name": "core", **appliance},
+            "installation": {"mode": "cloud_advanced", "role": role},
+            "overlays": {"installer": "enabled", "wireguard": "enabled",
+                         "etcd": etcd, "crowdsec": "disabled"}}
+
+
+class TestInstallationRole(unittest.TestCase):
+    """installation.role: the witness that also observes, or an observer
+    that is no etcd member (decision 0045, section 11; 0101, point 3)"""
+
+    def test_the_witness_and_the_observer_are_valid(self):
+        self.assertEqual(validate_appliance(advanced("witness")), [])
+        self.assertEqual(validate_appliance(advanced("observer",
+                                                     etcd="disabled")), [])
+
+    def test_another_role_is_refused(self):
+        found = validate_appliance(advanced("primary"))
+        self.assertEqual(found, [
+            "installation.role: must be witness or observer (primary)"])
+
+    def test_only_in_cloud_advanced(self):
+        doc = advanced("witness", etcd="disabled")
+        doc["installation"]["mode"] = "cloud_simple"
+        self.assertEqual(validate_appliance(doc), [
+            "installation.role: the witness and the observers are of"
+            " cloud_advanced installations only, and installation.mode is"
+            " cloud_simple"])
+
+    def test_never_on_a_member_of_a_pair(self):
+        found = validate_appliance(advanced("witness",
+                                            vip="fd00:6b65:1::ffff:1"))
+        self.assertIn("installation.role: a member of a pair"
+                      " (appliance.vip) is never the witness nor an"
+                      " observer", found)
+
+    def test_the_witness_runs_etcd_and_the_observer_does_not(self):
+        self.assertEqual(validate_appliance(advanced("witness",
+                                                     etcd="disabled")), [
+            "installation.role: witness is an etcd voter: overlays.etcd"
+            " must be enabled"])
+        self.assertEqual(validate_appliance(advanced("observer")), [
+            "installation.role: observer is no etcd member: overlays.etcd"
+            " must be disabled"])
+
+    def test_only_an_appliance_that_may_be_the_witness(self):
+        facts = ManifestFacts(appliance="core", chain=("core",),
+                              overlays=CORE_OVERLAYS, witness=False)
+        found = against_manifests(advanced("observer", etcd="disabled"),
+                                  facts)
+        self.assertIn("installation.role: observer needs an appliance whose"
+                      " manifest says witness: true (Keel Core), and core"
+                      " does not", found)
+        facts = ManifestFacts(appliance="core", chain=("core",),
+                              overlays=CORE_OVERLAYS, witness=True)
+        self.assertEqual(against_manifests(
+            advanced("observer", etcd="disabled"), facts), [])
