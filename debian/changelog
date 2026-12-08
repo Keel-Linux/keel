@@ -1,3 +1,39 @@
+keel (0.23.161) unstable; urgency=medium
+
+  * keel#413: a MariaDB holder no longer falls back to asynchronous
+    commits by itself. In the integrated gate of 0.23.159 a holder frozen
+    for 32 s came back with no replica connected (the other member had
+    promoted), and with rpl_semi_sync_master_wait_no_slave OFF it
+    acknowledged 7 writes at once that the new primary never had. A
+    writable holder whose replica is connected and caught up now runs
+    with wait_no_slave ON and the longest timeout
+    (keel.system.dbsemisync): a commit ends only with the replica's ACK,
+    or with an error when keel fences the server. keel database follow
+    and keel database watch engage it. keel database watch makes the
+    fallback after 30 s of held commits that wait, only while the node
+    carries the VIP on the overlay with no doubt of its lease, and holds
+    the commits again once the replica is caught up. The fallback turns
+    rpl_semi_sync_master_enabled off and on, which wakes the commits
+    that already wait (they keep the timeout they began with). A replica always
+    runs with wait_no_slave OFF (REPLICA_DURABLE), and a holder whose
+    doubt ended keeps the hold. The position record says alone only when
+    a commit can be acknowledged with no copy. docs/replication.md says
+    how.
+  * keel#415: the reseed of an old holder whose errant tail was never
+    acknowledged (D10 of keel#387) waits until the holder says read_only
+    is off. A claim whose promotion was refused stays read only and can
+    replicate from this node, so a copy of it was a copy of this node's
+    own replica.
+  * keel#413: a node that stops being the holder wakes the commits it
+    held. In the real freeze run on 0.23.161 the old holder's held INSERT
+    waited 498 s for an ACK, its client gone, and the reseed's DROP
+    DATABASE waited behind it for its metadata lock. The follow of a
+    replica now turns semi-synchronous replication off and on when the
+    server is held or has a commit that waits, after read_only and the
+    kill of the clients, so no client gets an OK.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Tue, 08 Dec 2026 12:00:00 +0000
+
 keel (0.23.160) unstable; urgency=medium
 
   * keel#415: a reseed of a MariaDB replica dropped the databases it held

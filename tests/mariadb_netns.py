@@ -283,6 +283,21 @@ def database_command(here, words: list[str]) -> dict | None:
         return {"log": FOLLOWER.log[-1:]}
     if words[:1] == ["sql"]:
         return sql(" ".join(words[1:]))
+    if words[:1] == ["sql-short"]:
+        # a client that gives up after 5 s: a held commit (keel#413)
+        # gets no OK in that time
+        return sql(" ".join(words[1:]), timeout=5)
+    if words[:1] == ["semisync"]:
+        from keel.system import dbsemisync
+        found = dbsemisync.read()
+        # what else the server says: a restart boots read only with the
+        # drop-in's values (wait_no_slave OFF), which the hold is not
+        extra = sql("SELECT @@read_only, @@rpl_semi_sync_master_timeout,"
+                    " @@rpl_semi_sync_master_enabled, (SELECT"
+                    " VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS"
+                    " WHERE VARIABLE_NAME = 'UPTIME')")
+        return {"semi": None if found is None else vars(found),
+                "server": extra.get("out"), "log": FOLLOWER.log[-3:]}
     if words[:1] == ["sql-as-root-tcp"]:
         return sql(" ".join(words[1:]), "root", "::1")
     if words[:1] == ["repl-probe"]:
@@ -1013,6 +1028,7 @@ def replica_away(report: dict, pids: list[int]) -> None:
     copy. The status variable does not show it, so what counts is that
     an alert reaches the channel and status says it"""
     import vip_netns
+    from keel.system import dbsemisync
     from vip_netns import agent_send, wait_until
 
     def clients() -> str:
@@ -1024,13 +1040,24 @@ def replica_away(report: dict, pids: list[int]) -> None:
     sh("tc", "qdisc", "replace", "dev", "uplink", "root", "netem", "loss",
        "100%", pid=pids[1])
     insert = f"sql INSERT INTO {APP_DB}.t (v, at) VALUES ('away', 0)"
+    report["k270_semi_before"] = agent_send("A", "semisync")
+    report["k270_no_clients_s"] = wait_until(lambda: clients() == "0", 60, 1)
+    report["k270_status_variable"] = status_value(
+        agent_send, "A", "Rpl_semi_sync_master_status")
+    # keel#413: the commits are held, so a write with no replica gets no
+    # OK; the watch lets the holder commit alone after FALLBACK_S
+    report["k270_held_write"] = agent_send(
+        "A", f"sql-short INSERT INTO {APP_DB}.t (v, at) VALUES"
+        " ('held', 0)", 60)
+    report["k270_semi_held"] = agent_send("A", "semisync")
+    agent_send("A", "watch")
+    time.sleep(dbsemisync.FALLBACK_S + 2)
+    report["k270_fallback_watch"] = agent_send("A", "watch")
+    report["k270_semi_after"] = agent_send("A", "semisync")
     # a cut of etcd's leader can fence the holder for a moment (keel#195):
     # that write gets an error, and the holder waits for its replica
     # (keel#242) before it takes writes again
     report["k270_writes"] = [agent_send("A", insert, 120)]
-    report["k270_no_clients_s"] = wait_until(lambda: clients() == "0", 60, 1)
-    report["k270_status_variable"] = status_value(
-        agent_send, "A", "Rpl_semi_sync_master_status")
     report["k270_writable_s"] = wait_until(
         lambda: agent_send("A", "sql SELECT @@read_only").get("out") == "0",
         120, 1)
@@ -1057,6 +1084,7 @@ def lost_while_alone(report: dict, pids: list[int], roots: list[str]) -> None:
     holder B acknowledges with no copy, B lost and A healed. A claims the
     VIP and stays read only until the operator's act"""
     import vip_netns
+    from keel.system import dbsemisync
     from vip_netns import agent_send, wait_until
     b_root = roots[1]
 
@@ -1091,9 +1119,15 @@ def lost_while_alone(report: dict, pids: list[int], roots: list[str]) -> None:
     sh("tc", "qdisc", "replace", "dev", "uplink", "root", "netem", "loss",
        "100%", pid=pids[0])
     insert = f"sql INSERT INTO {APP_DB}.t (v, at) VALUES ('alone', 0)"
+    report["k271_no_clients_s"] = wait_until(lambda: clients() == "0", 60, 1)
+    # keel#413: B holds its commits; it commits alone only once its watch
+    # falls back, FALLBACK_S after the wait began
+    agent_send("B", "watch")
+    time.sleep(dbsemisync.FALLBACK_S + 2)
+    agent_send("B", "watch")
+    report["k271_semi"] = agent_send("B", "semisync")
     report["k271_writes"] = [agent_send("B", insert, 120).get("code")
                              for _ in range(5)]
-    report["k271_no_clients_s"] = wait_until(lambda: clients() == "0", 60, 1)
     agent_send("B", insert, 120)
     # the holder's record said so, then the holder is lost
     time.sleep(6)

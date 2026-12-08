@@ -78,7 +78,7 @@ from keel.monitor import alerting
 from keel.network import live, wireguard
 from keel.spec.constants import DEFAULT_PORTS
 from keel.system import dbgtid, dbpair, dbpgrewind, dbposition, dbreadonly
-from keel.system import dbseed, dbtls
+from keel.system import dbseed, dbsemisync, dbtls
 from keel.system import dbmariadb as mariadb
 from keel.system.actions import PromoteReplica, SeedReplica
 from keel.system.database import DRAIN_TIMEOUT, PRIMARY, REPLICA
@@ -124,6 +124,10 @@ WAITS_FOR_BINARY_LOG = (
     " keel spec apply writes the pair's configuration and then copies it"
 )
 HOLDER_GTID_SQL = "SELECT @@gtid_binlog_state, @@gtid_slave_pos"
+# keel#415: whether the holder is writable. A claim whose promotion was
+# refused (keel#287) stays read only and can replicate from this node; a
+# reseed from it then copies this node's own replica
+HOLDER_WRITABLE_SQL = "SELECT @@read_only"
 # what this replica applied: its binary log (log_slave_updates) and its
 # slave position, which a reseed sets from the dump (keel#192)
 APPLIED_QUESTION = mariadb.QUIET_CLIENT + (
@@ -322,9 +326,9 @@ def _fence_in_doubt(root: str, spec: str, found: Followed, runner) -> None:
         return
     if pair.role == REPLICA:
         _fence_moved(root, doc, pair, found, runner)
-    if not vipstate.unconfirmed(root, pair.vip) or \
-            dbpair.role_of(pair, str(server.get("role") or "")) != PRIMARY:
-        _semi_sync_back(root, found, runner)
+    holder = dbpair.role_of(pair, str(server.get("role") or "")) == PRIMARY
+    if not vipstate.unconfirmed(root, pair.vip) or not holder:
+        _semi_sync_back(root, found, runner, holder)
         return
     # keel#377: the commits held first, then READ_ONLY ADMIN taken, then
     # read_only while the clients are killed: no commit is released alone
@@ -375,12 +379,24 @@ def _fence_moved(root: str, doc: dict, pair, found: Followed,
               " server was writable" + FENCED)
 
 
-def _semi_sync_back(root: str, found: Followed, runner) -> None:
+def _semi_sync_back(root: str, found: Followed, runner,
+                    holder: bool = False) -> None:
     """The configured semi-synchronous values back, once the doubt is
     gone or the node is no longer the holder (keel#377), before the rest
     of the run makes it writable or has it replicate. The client
-    connections are killed first: a commit still held gets no OK"""
+    connections are killed first: a commit still held gets no OK. A
+    holder whose doubt ended keeps the hold: its commits wait for the
+    replica, and only keel database watch lets it commit alone
+    (keel#413, keel.system.dbsemisync)"""
     if not os.path.exists(os.path.join(root, SEMI_SYNC_HELD)):
+        return
+    if holder:
+        try:
+            os.remove(os.path.join(root, SEMI_SYNC_HELD))
+        except FileNotFoundError:
+            pass
+        found.say("the doubt ended; the commits go on waiting for the"
+                  " replica (keel#413)")
         return
     dbreadonly.kill_clients(runner)
     problem = dbreadonly.send(runner, mariadb.SEMI_SYNC_BACK)
@@ -700,6 +716,9 @@ def _read_only(root: str, state: DatabaseState, found: Followed,
     if problem:
         found.fail(problem)
         return False
+    # before REPLICA_DURABLE, which puts wait_no_slave OFF: the hold is
+    # still seen
+    _wake_held(found, runner)
     # keel#387: a replica's apply does not sync its binary log at each
     # transaction (keel.system.dbmariadb.REPLICA_DURABLE)
     problem = _send(runner, mariadb.REPLICA_DURABLE)
@@ -707,6 +726,29 @@ def _read_only(root: str, state: DatabaseState, found: Followed,
         found.say(f"sync_binlog 0 could not be set on the replica:"
                   f" {problem}; its apply is slower")
     return True
+
+
+def _wake_held(found: Followed, runner) -> None:
+    """keel#413: the commits an old holder held wait for an ACK that
+    never comes (the real F8 run: 498 s, its client gone), and a reseed's
+    DROP DATABASE waits behind them for its metadata lock. A timeout set
+    again does not wake a commit that already waits; semi-synchronous
+    replication turned off and on does. read_only is on and the clients
+    were killed before, so no client gets an OK: what such a commit adds
+    is this node's own errant tail, kept in the dump of the rejoin"""
+    semi = dbsemisync.read(runner)
+    if semi is None or not (semi.held or semi.waiting):
+        return
+    dbreadonly.kill_clients(runner)
+    problem = dbsemisync.send(mariadb.SEMI_SYNC_FALLBACK, runner)
+    if problem:
+        found.say(f"the commits this node held as the holder could not be"
+                  f" woken: {problem}; the next follow tries again"
+                  " (keel#413)")
+        return
+    found.say("the commits this node held as the holder were woken:"
+              " semi-synchronous replication turned off and on, read only"
+              " and with the clients ended (keel#413)")
 
 
 def _primary(root: str, state: DatabaseState, found: Followed,
@@ -778,6 +820,11 @@ def _primary(root: str, state: DatabaseState, found: Followed,
         found.say(statements.summary)
     else:
         found.say("unchanged (the primary, writable)")
+    # keel#413: the commits wait for a replica that is caught up, with
+    # no fallback of the engine
+    said = dbsemisync.hold(runner)
+    if said:
+        found.say(said)
     # read only at the next boot too: follow lifts it on the holder
     _write(root, mariadb.ROLE_DROPIN, mariadb.role_dropin_text(),
            DROPIN_MODE)
@@ -1178,6 +1225,12 @@ def _rejoin(root: str, host: str, port: int, state: DatabaseState,
         if why is None:
             _diverged(root, state, host, errant, found, kept)
             return
+        if not _holder_writable(root, host, port, state, runner):
+            found.fail(f"the holder at [{host}]:{port} is not writable"
+                       " yet (its promotion did not happen, and it can"
+                       " replicate from this node): the reseed waits for"
+                       " it; nothing was changed (keel#415)")
+            return
         found.say(f"{len(errant)} errant GTID(s) ({dbgtid.describe(errant)})"
                   f" were never acknowledged: {why}; this node is reseeded"
                   f" from the holder, the dump kept at {kept}")
@@ -1421,6 +1474,24 @@ def _holder_gtid(root: str, host: str, port: int, state: DatabaseState,
                 "--execute", HOLDER_GTID_SQL))
     except OSError:
         return None
+
+
+def _holder_writable(root: str, host: str, port: int,
+                     state: DatabaseState, runner) -> bool:
+    """keel#415: True only when the holder said read_only is off, as
+    `repl` over TLS"""
+    try:
+        with dbseed.spool(root) as directory:
+            options = dbseed.write_options(
+                directory, host, port, state.credential.value,
+                dbtls.options_lines(root))
+            answer = _ask(runner, (
+                "mariadb", f"--defaults-extra-file={options}",
+                dbseed.CONNECT_TIMEOUT, "--batch", "--skip-column-names",
+                "--execute", HOLDER_WRITABLE_SQL))
+    except OSError:
+        return False
+    return (answer or "").strip() == "0"
 
 
 def _kept_dump(root: str, gtid_state: str) -> str | None:

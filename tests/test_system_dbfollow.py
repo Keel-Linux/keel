@@ -56,8 +56,12 @@ class Server:
                  dump_fails: bool = False, slave_pos: str = "",
                  log_bin: str = "1", clients: tuple = (),
                  server_id: str | None = None, sql_errno: str = "0",
-                 sql_error: str = ""):
+                 sql_error: str = "", semi_clients: int = 1):
         self.sql_errno, self.sql_error = sql_errno, sql_error
+        # keel#413: rpl_semi_sync_master_wait_no_slave, set by what keel
+        # sends, and the replicas the hold's read finds
+        self.held = "0"
+        self.semi_clients = semi_clients
         self.log_bin = log_bin
         # an old primary by default: its binary log is its own writes, so
         # its server id is the one of its newest GTID
@@ -74,6 +78,9 @@ class Server:
         self.holder_state, self.holder_pos = holder_state, holder_pos
         self.sql_running = sql_running
         self.holder_down = holder_down
+        # keel#415: the holder's read_only, which a claim whose promotion
+        # was refused keeps on while it replicates from this node
+        self.holder_read_only = "0"
         self.bypass = bypass
         self.dump_fails = dump_fails
         self.slave_pos = slave_pos
@@ -110,6 +117,10 @@ class Server:
             stdin = stdin.decode()
         if stdin:
             self.sent.append(stdin)
+            if "rpl_semi_sync_master_wait_no_slave = ON" in stdin:
+                self.held = "1"
+            elif "rpl_semi_sync_master_wait_no_slave = OFF" in stdin:
+                self.held = "0"
         self.events.append(stdin or argv[-1])
         if argv[0] == "mariadb-dump":
             if self.dump_fails:
@@ -131,6 +142,8 @@ class Server:
                     else b"ERROR 2002 cannot connect")
             if "gtid_binlog_state, @@gtid_slave_pos" in asked:
                 out = f"{self.holder_state}\t{self.holder_pos}\n"
+            elif asked == dbfollow.HOLDER_WRITABLE_SQL:
+                out = f"{self.holder_read_only}\n"
             elif "USER_PRIVILEGES" in asked:
                 out = "SELECT\nREPLICATION SLAVE\nSHOW VIEW\nEVENT\nTRIGGER\n"
             elif "mysql.user" in asked:
@@ -157,6 +170,9 @@ class Server:
             out = self.bypass
         elif "mysql.user" in asked:
             out = "root\tlocalhost\nadmin\tlocalhost\n"
+        elif "RPL_SEMI_SYNC_MASTER_WAIT_SESSIONS" in asked:
+            on = "ON" if self.semi_clients else "OFF"
+            out = f"{self.held}\t{on}\t{self.semi_clients}\t0\n"
         elif "Rpl_semi_sync" in asked:
             # the turns are follow's wait (keel#242), not inspect's read
             waits = "yes_tx" not in asked
@@ -730,7 +746,8 @@ class TestTheReplica(FollowTestCase):
                                sample_age: float = 1.0,
                                errant_server: str = "2",
                                sample: bool = True,
-                               timeout_ms: int | None = 30000):
+                               timeout_ms: int | None = 30000,
+                               holder_read_only: str = "0"):
         """The old primary B (server id 2) logged 0-2-25 that the holder
         lacks (D10 of the real test of keel#387: a power-off under
         writes). Its last local position sample is `sample_age` s older
@@ -755,6 +772,7 @@ class TestTheReplica(FollowTestCase):
         server = Server(binlog_state=f"0-{errant_server}-25",
                         binlog_pos=f"0-{errant_server}-25",
                         holder_state="0-1-5,0-2-20", server_id="2")
+        server.holder_read_only = holder_read_only
         with mock.patch.object(dbfollow, "_seed") as seeded, \
                 mock.patch("keel.monitor.alerting.alert",
                            return_value=True) as alerted:
@@ -773,6 +791,22 @@ class TestTheReplica(FollowTestCase):
         self.assertEqual(alerted.call_count, 1)
         self.assertIn("rejoin-", alerted.call_args.args[3])
         self.assertIn("never acknowledged", alerted.call_args.args[3])
+
+    def test_a_holder_that_is_not_writable_yet_is_not_copied(self):
+        """keel#415: the peer claimed, its promotion was refused, and it
+        replicated from this node again. A reseed then dropped this
+        node's databases and loaded a dump of its own replica: no copy
+        is taken until the holder is writable, and nothing is changed"""
+        found, seeded, _ = self.errant_after_power_off(holder_read_only="1")
+        seeded.assert_not_called()
+        self.assertIn("not writable", found.problem)
+        self.assertIn("keel#415", found.problem)
+        self.assertIsNone(dbfollow.diverged(self.all[1].root))
+
+    def test_a_holder_whose_read_only_cannot_be_read_is_not_copied(self):
+        found, seeded, _ = self.errant_after_power_off(holder_read_only="")
+        seeded.assert_not_called()
+        self.assertIn("not writable", found.problem)
 
     def test_an_errant_tail_of_a_node_that_committed_alone_is_refused(self):
         found, seeded, alerted = self.errant_after_power_off(alone=True)
@@ -952,6 +986,31 @@ class TestTheReplica(FollowTestCase):
         self.assertIsNone(found.problem, found.lines)
         self.assertEqual(promote.call_args.kwargs["before_writes"],
                          mariadb.HOLDER_DURABLE)
+
+    def test_an_old_holder_s_held_commits_are_woken_as_a_replica(self):
+        """keel#413, the real F8 run on 0.23.161: the old holder's held
+        INSERT waited for an ACK 498 s after it became a replica, its
+        client gone, and the reseed's DROP DATABASE waited 458 s for its
+        metadata lock. A timeout set again does not wake a commit that
+        already waits: semi-synchronous replication is turned off and on,
+        after read_only and the kill of the clients"""
+        self.pair_nodes()
+        server = Server(replicating_from=address(0), read_only="ON")
+        server.held = "1"
+        found = self.follow(1, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertTrue(any(mariadb.SEMI_SYNC_FALLBACK in one
+                            for one in server.sent), server.sent)
+        self.assertEqual(server.held, "0")
+        self.assertIn("keel#413", "\n".join(found.lines))
+
+    def test_a_replica_that_holds_nothing_is_not_toggled(self):
+        self.pair_nodes()
+        server = Server(replicating_from=address(0), read_only="ON")
+        found = self.follow(1, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertFalse(any("rpl_semi_sync_master_enabled = OFF" in one
+                             for one in server.sent), server.sent)
 
     def test_the_replica_does_not_sync_its_binary_log_each_apply(self):
         """keel#387: the replica's apply with sync_binlog 1 lagged 401 s"""
@@ -1824,10 +1883,11 @@ class TestTheHolderInDoubt(FollowTestCase):
         self.assertTrue(os.path.exists(os.path.join(
             self.all[0].root, dbfollow.SEMI_SYNC_HELD)))
 
-    def test_out_of_doubt_the_semi_sync_values_come_back_first(self):
-        """The held values make a commit with no replica wait for ever,
-        and a replica's own SQL thread too: they go back before the
-        holder takes writes again"""
+    def test_out_of_doubt_the_holder_keeps_the_hold(self):
+        """keel#413: a holder whose doubt ended goes on holding every
+        commit for the replica; only keel database watch lets it commit
+        alone, so the values with an engine fallback never come back
+        here"""
         self.pair_nodes()
         self.mark(0)
         self.follow(0, Server())
@@ -1836,12 +1896,12 @@ class TestTheHolderInDoubt(FollowTestCase):
         found = self.follow(0, server)
         self.assertIsNone(found.problem, found.lines)
         text = "".join(server.sent)
-        back = text.index("rpl_semi_sync_master_wait_no_slave = OFF")
-        self.assertIn("rpl_semi_sync_master_timeout = "
-                      f"{mariadb.SEMI_SYNC_TIMEOUT_MS}", text)
-        self.assertLess(back, text.index("SET GLOBAL read_only = OFF"))
+        self.assertNotIn("rpl_semi_sync_master_wait_no_slave = OFF", text)
+        self.assertIn("SET GLOBAL read_only = OFF", text)
         self.assertFalse(os.path.exists(os.path.join(
             self.all[0].root, dbfollow.SEMI_SYNC_HELD)))
+        self.assertTrue(any("go on waiting for the replica" in one
+                            for one in found.lines), found.lines)
 
     def test_a_node_that_follows_the_holder_puts_the_values_back(self):
         """The old holder, now the other member's replica: the values go
@@ -1873,8 +1933,40 @@ class TestTheHolderInDoubt(FollowTestCase):
         self.assertTrue(any("could not be held" in one
                             for one in found.lines), found.lines)
 
-    def test_values_that_cannot_go_back_are_tried_again(self):
+    def test_a_holder_whose_replica_is_caught_up_holds_every_commit(self):
+        """keel#413: no fallback of the engine on the holder: every
+        commit waits for the replica's ACK, with no replica too"""
         self.pair_nodes()
+        server = Server()
+        found = self.follow(0, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertIn(mariadb.SEMI_SYNC_HOLD, server.sent)
+        self.assertTrue(any("keel#413" in one for one in found.lines),
+                        found.lines)
+        # held already: nothing is sent again
+        server.sent.clear()
+        self.follow(0, server)
+        self.assertNotIn(mariadb.SEMI_SYNC_HOLD, server.sent)
+
+    def test_a_holder_with_no_replica_is_not_held(self):
+        """A fresh holder after a failover has no replica yet: its
+        commits are not held until one is caught up (the keel#148
+        budgets), and the watch holds them later"""
+        self.pair_nodes()
+        server = Server(semi_clients=0)
+        self.follow(0, server)
+        self.assertNotIn(mariadb.SEMI_SYNC_HOLD, server.sent)
+
+    def test_a_replica_never_holds_its_own_commits(self):
+        """With wait_no_slave ON a replica's apply would wait on its
+        commits: a replica runs with the values that do not hold"""
+        self.assertIn(mariadb.SEMI_SYNC_BACK, mariadb.REPLICA_DURABLE)
+        self.assertIn("rpl_semi_sync_master_wait_no_slave = OFF",
+                      mariadb.REPLICA_DURABLE)
+
+    def test_values_that_cannot_go_back_are_tried_again(self):
+        # the old holder, now the other member's replica
+        self.pair_nodes(claim=1)
         dbfollow._write(self.all[0].root, dbfollow.SEMI_SYNC_HELD,
                         "held\n", 0o644)
         found = dbfollow.Followed()
@@ -1892,7 +1984,7 @@ class TestTheHolderInDoubt(FollowTestCase):
         self.pair_nodes()
         server = Server()
         self.follow(0, server)
-        self.assertNotIn("rpl_semi_sync_master_wait_no_slave",
+        self.assertNotIn("rpl_semi_sync_master_wait_no_slave = OFF",
                          "".join(server.sent))
 
     def test_a_doubt_that_comes_during_the_drain_stops_the_promotion(self):
