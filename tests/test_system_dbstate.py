@@ -25,6 +25,7 @@ from keel.system.dbstate import (
     credential,
     declared_server,
     needs_copy,
+    position_lost,
     needs_pg_copy,
     observe_database,
 )
@@ -275,6 +276,22 @@ class TestTheCopyIsAskedForOnlyWhenOneWouldBeMade(unittest.TestCase):
 
     def test_a_replica_whose_sql_thread_stopped_does(self):
         self.assertTrue(self.needs(REPLICA_OF.format(running="No")))
+
+    def test_a_replica_whose_position_the_primary_lost_does(self):
+        """keel#417: I/O error 1236, the SQL thread still runs"""
+        lost = (REPLICA_OF.format(running="Yes")
+                + "Slave_IO_Running: No\nLast_IO_Errno: 1236\n"
+                + "Last_IO_Error: not in the master's binlog\n")
+        self.assertTrue(self.needs(lost))
+        self.assertIn("not in the master", position_lost(
+            File("status", lost)))
+
+    def test_another_stop_of_the_io_thread_does_not(self):
+        # a primary that is away (2003) comes back by itself
+        away = (REPLICA_OF.format(running="Yes")
+                + "Slave_IO_Running: No\nLast_IO_Errno: 2003\n")
+        self.assertFalse(self.needs(away))
+        self.assertIsNone(position_lost(File("status", away)))
 
     def test_a_replica_of_another_primary_does(self):
         self.assertTrue(self.needs(

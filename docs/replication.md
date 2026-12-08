@@ -610,6 +610,13 @@ own address, under TLS.
   when the holder was promoted, so the proof adds no limit to the one
   that gate names. Otherwise the node stays diverged and alerted as
   above; the alert names the dump.
+- **The holder's binary log lacks the replica's position** (keel#417):
+  after the holder was reseeded, its binary log starts at the copy's
+  history, and the I/O thread of a replica stops on error 1236 while its
+  SQL thread runs. A restart asks for the same position and fails again.
+  Follow says so and fails; `keel spec apply --system-only
+  --destroy-local-database` copies the holder again, the dump of what
+  the node held kept first.
 - **The SQL thread stops right after the rejoin** (keel#387): a primary
   that crashed with an older keel (`sync_binlog = 0`) can hold rows that
   its binary log lost. The first event of the holder that adds such a

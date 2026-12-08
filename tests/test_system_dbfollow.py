@@ -74,6 +74,8 @@ class Server:
         self.holder_state, self.holder_pos = holder_state, holder_pos
         self.sql_running = sql_running
         self.holder_down = holder_down
+        # keel#417: the I/O thread, and the error that stopped it
+        self.io_errno, self.io_error = "0", ""
         self.bypass = bypass
         self.dump_fails = dump_fails
         self.slave_pos = slave_pos
@@ -89,13 +91,18 @@ class Server:
                                                self.replicating_from)
                 .replace("Slave_SQL_Running: Yes",
                          f"Slave_SQL_Running: {self.sql_running}")
+                .replace("Slave_IO_Running: Yes",
+                         "Slave_IO_Running: "
+                         + ("No" if self.io_errno != "0" else "Yes"))
                 + "        Seconds_Behind_Master: 1\n"
                 + "         Master_Log_File: b.000002\n"
                 + "     Read_Master_Log_Pos: 10\n"
                 + "   Relay_Master_Log_File: b.000002\n"
                 + "     Exec_Master_Log_Pos: 10\n"
                 + f"          Last_SQL_Errno: {self.sql_errno}\n"
-                + f"          Last_SQL_Error: {self.sql_error}\n")
+                + f"          Last_SQL_Error: {self.sql_error}\n"
+                + f"           Last_IO_Errno: {self.io_errno}\n"
+                + f"           Last_IO_Error: {self.io_error}\n")
 
     def __call__(self, argv, **kwargs):
         argv = list(argv)
@@ -1008,6 +1015,39 @@ class TestTheReplica(FollowTestCase):
         self.assertIn("reseeded", alerted.call_args.args[2])
         # the dump of the rejoin is the one kept: no second dump
         self.assertFalse(any(one[0] == "mariadb-dump" for one in server.argv))
+
+    def lost_position(self, confirmed: bool):
+        """keel#417: a replica of the holder whose I/O thread stopped on
+        error 1236: its position is not in the holder's binary log (the
+        holder's log restarted at a reseed), the SQL thread runs"""
+        self.pair_nodes()
+        server = Server(replicating_from=address(0), read_only="ON",
+                        binlog_state="0-1-5,0-2-20", binlog_pos="0-2-20",
+                        holder_state="0-1-5,0-2-20")
+        server.io_errno = "1236"
+        server.io_error = ("Got fatal error 1236 from master when reading"
+                           " data from binary log: 'Error: connecting slave"
+                           " requested to start from GTID 0-2-21, which is"
+                           " not in the master's binlog'")
+        with mock.patch.object(dbfollow, "_seed") as seeded:
+            found = self.follow(1, server, confirmed=confirmed)
+        return server, found, seeded
+
+    def test_a_replica_whose_position_is_lost_is_not_unchanged(self):
+        _, found, seeded = self.lost_position(confirmed=False)
+        seeded.assert_not_called()
+        self.assertIn("1236", found.problem or "", found.lines)
+        self.assertIn("--destroy-local-database", found.problem)
+        self.assertIn("keel#417", found.problem)
+
+    def test_confirmed_a_replica_whose_position_is_lost_is_reseeded(self):
+        """the operator's act: --destroy-local-database copies the holder
+        again; before keel#417 it returned at once with no change"""
+        _, found, seeded = self.lost_position(confirmed=True)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertEqual(seeded.call_count, 1)
+        self.assertEqual(seeded.call_args.args[1], address(0))
+        self.assertIn("rejoin-", "\n".join(found.lines))
 
     def test_a_missing_row_right_after_the_rejoin_reseeds_it(self):
         _, found, seeded, _ = self.rejoined_then_stopped("1032")

@@ -85,7 +85,9 @@ from keel.system.database import DRAIN_TIMEOUT, PRIMARY, REPLICA
 from keel.system.dbstate import (
     DatabaseState,
     declared_server,
+    POSITION_LOST,
     observe_database,
+    position_lost,
     replicates_from,
     sql_stopped,
 )
@@ -1016,13 +1018,22 @@ def _replica(root: str, doc: dict, server: dict, state: DatabaseState,
         return
     if replicates_from(state.status, host, port):
         error = sql_stopped(state.status)
-        if error is None:
+        lost = position_lost(state.status) if error is None else None
+        if lost is not None and not confirmed:
+            found.fail(f"this node replicates from [{host}]:{port}, and its"
+                       f" I/O thread stopped on error {POSITION_LOST}: the"
+                       " holder's binary log does not hold this node's"
+                       f" position ({lost}). Run keel spec apply"
+                       " --system-only --destroy-local-database to rebuild"
+                       " it from a fresh copy (keel#417)")
+            return
+        if error is None and lost is None:
             found.say(f"unchanged (a replica of [{host}]:{port})")
             _forget_divergence(root)
             _unfence(root, host, port, state, found, runner)
             return
-        if not confirmed and _reseed_after_rejoin(root, host, port, state,
-                                                  found, runner):
+        if error is not None and not confirmed and _reseed_after_rejoin(
+                root, host, port, state, found, runner):
             return
         if not confirmed:
             found.fail(f"this node replicates from [{host}]:{port} and its"
@@ -1041,7 +1052,9 @@ def _replica(root: str, doc: dict, server: dict, state: DatabaseState,
     if not held and not state.status.lines():
         _seed(root, host, port, state, (), found, runner)
         return
-    _rejoin(root, host, port, state, held, confirmed, found, runner, doc)
+    _rejoin(root, host, port, state, held, confirmed, found, runner, doc,
+            lost=replicates_from(state.status, host, port)
+            and position_lost(state.status) is not None)
 
 
 def _first_pairing(doc: dict, own: str | None, binlog_state: str) -> bool:
@@ -1137,7 +1150,7 @@ def _seed(root: str, host: str, port: int, state: DatabaseState,
 
 def _rejoin(root: str, host: str, port: int, state: DatabaseState,
             held: list[str], confirmed: bool, found: Followed,
-            runner, doc: dict | None = None) -> None:
+            runner, doc: dict | None = None, lost: bool = False) -> None:
     """An old primary, or a replica of another node: by GTID. A replica
     at its first pairing (_first_pairing) is seeded instead, its held
     schemas dropped after the dump"""
@@ -1195,6 +1208,15 @@ def _rejoin(root: str, host: str, port: int, state: DatabaseState,
     if errant:
         found.say(f"confirmed with --destroy-local-database: {len(errant)}"
                   f" errant GTID(s) discarded ({dbgtid.describe(errant)})")
+        _seed(root, host, port, state, tuple(held), found, runner)
+        return
+    if lost and confirmed:
+        # keel#417: a rejoin by GTID asks again for the position that the
+        # holder's binary log does not hold
+        found.say(f"confirmed with --destroy-local-database: the holder's"
+                  f" binary log does not hold this node's position, so it"
+                  f" is copied again from [{host}]:{port}; the dump of what"
+                  f" it held is kept at {kept}")
         _seed(root, host, port, state, tuple(held), found, runner)
         return
     if first:
