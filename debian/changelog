@@ -1,3 +1,49 @@
+keel (0.23.152) unstable; urgency=medium
+
+  * keel#287: keel vip promote (and keel database promote) on a MariaDB
+    node whose server is read only and replicates from nobody (an old
+    primary that has not rejoined the holder) refuses with exit code 24
+    while the node lacks transactions the holder logged; the holder is
+    asked over the overlay, else its position record in etcd is read.
+    --old-primary-gone and --accept-lost-writes are not refused. A
+    replica that streams is not refused (the drain and keel#271 cover
+    it).
+  * keel#287: keel database follow checks a read-only holder that
+    replicates from nobody against the position record, as a replica
+    (keel#271): the record of the other member that names writes this
+    node lacks keeps it read only, with the reason and one alert. Its
+    own record (the take-back of keel#360) does not stop it.
+  * keel#377: a MariaDB holder in doubt (no renewal of its lease that the
+    majority confirmed for 6 s) acknowledged a write alone while its
+    fence waited: a commit that waited for the cut replica's ACK was
+    released when the dump thread to it ended (wait_no_slave OFF), and
+    an account with READ_ONLY ADMIN wrote through read_only until the
+    root lock, late in the run. The write was absent from the new
+    primary. The fence of the doubt now first keeps every commit waiting
+    (rpl_semi_sync_master_wait_no_slave ON, the longest timeout), then
+    takes READ_ONLY ADMIN, then sets read_only while the clients are
+    killed: a killed commit's client gets no OK. The configured values
+    come back, after a kill of the client connections, at the first
+    follow that finds the doubt gone or the node no longer the holder,
+    before it takes writes or replicates.
+  * keel#384: keel database follow on a MariaDB node turned read_only off
+    after a long drain (a planned promote on a loaded node) although the
+    doubt had come during the drain and the other member then claimed:
+    two writers for 14 s. The doubt mark and the proof of the claim (the
+    VIP on wg0) are now read again just before read_only goes off, after
+    the drain (keel.system.dbreadonly.promote's may_write) and after the
+    wait for the replica; in doubt or unproven, nothing is promoted, the
+    I/O thread starts again and the server stays read only.
+  * keel#386: after a stall of the holder (its disk: an etcd fdatasync of
+    28 s), the VIP controller marked its doubt 7 s after the stall, after
+    the calls that open a turn, and after the other member had claimed.
+    The doubt is now decided first in each turn of the holder, from the
+    last confirmed renewal, before any call, and only for the lease the
+    node holds now: the time of an older claim's lease (a move away and
+    back) is no doubt of a new claim (CI, postgres case c).
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 08:00:00 +0000
+
 keel (0.23.151) unstable; urgency=medium
 
   * keel#387: a node of a MariaDB pair writes its binary log and InnoDB
