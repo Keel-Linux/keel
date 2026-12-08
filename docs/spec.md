@@ -752,6 +752,15 @@ application reaches a database is the application's own configuration.
 | `database.server.replication.primary.port` | accepted | A port number. Absent means the engine's default: 3306, 5432, 6379 |
 | `database.server.replication.allowed_from` | accepted | A list of origins allowed to replicate from this node. Meaningful when the role is `primary`; see "A primary authorizes, it does not enumerate" |
 | `database.server.replication.secret` | accepted | The replication credential, by reference, with the same backends as `secrets`. What it unlocks differs per engine, see below |
+| `database.server.replication.manager` | accepted | `keel` (the default: keel's own pair, 0054) or `patroni` (decision 0101: Patroni elects, keel declares). Per database. `patroni` is for `postgresql` only and never with `appliance.vip` |
+| `database.server.replication.patroni.scope` | accepted | With `manager: patroni`: the name of the cluster, lower case letters, digits and hyphens. Patroni's keys in etcd are under `/keel-patroni/<scope>/` |
+| `database.server.replication.patroni.name` | accepted | The copy that this node holds, one of `copies` |
+| `database.server.replication.patroni.copies` | accepted | Three copies, each `name`, `address` (literal) and `centre`. Two centres: the primary centre holds two copies, each commit waits for the copy in the other centre (`synchronous_node_count: 2`), and falls back to the second copy of the primary centre with an alert. Three centres: one copy each, `ANY 1 (the other two)` |
+| `database.server.replication.patroni.primary_centre` | accepted | The centre whose copies take the primary role first (`failover_priority` 2, the others 1) |
+| `database.server.replication.patroni.vip` | accepted | Optional. A literal address that the leader carries on wg0, and that every other copy routes to the leader |
+| `database.server.replication.patroni.clients` | accepted | Optional. The prefixes the applications connect from with a password (pg_hba) |
+| `database.server.replication.patroni.etcd.hosts` | accepted | The etcd members whose JSON gateway Patroni asks (port 2378), literal addresses |
+| `database.server.replication.patroni.etcd.secret` | accepted | The password of the etcd user `keel-patroni-<scope>`, by reference. With `manager: patroni`, `replication.secret` is the password of Patroni's replication and rewind users |
 | `database.server.dump.enabled` | accepted | `true` or `false`, default `true`. Only with `appliance.vip`, and only for `mariadb` and `postgresql`. See [docs/replication.md](replication.md), "Dumps on the standby" |
 | `database.server.dump.every_hours` | accepted | Whole hours from 1 to 720, default 24 |
 | `database.server.dump.keep` | accepted | The dumps that stay, from 1 to 365, default 7 |
@@ -1046,6 +1055,7 @@ appliance:
   vip: fd2a:9c41:7e03::ffff:1  # optional: the pair's VIP (0049)
 installation:
   mode: simple              # simple, cloud_simple or cloud_advanced (0028)
+  # role: witness           # optional, cloud_advanced: witness or observer
 overlays:                   # every overlay of the chain, written out (0027)
   installer: enabled
   wireguard: disabled
@@ -1058,6 +1068,7 @@ overlays:                   # every overlay of the chain, written out (0027)
 | `appliance.name` | system | The appliance manifest this machine runs, `[a-z][a-z0-9-]*`, at most 32 characters. It must be installed under `/usr/share/keel/appliances/` of the root the command works on, valid, and resolve along its `base` chain |
 | `appliance.vip` | read | The service VIP of this node's replicated pair (decision 0049): one IPv6 address, the same on both nodes of the pair, a `/128` of the overlay's VIP range `<prefix>::ffff:n` (the top `/112`, no region's: 0051, [docs/vip.md](vip.md)) that is neither this node's address nor inside a peer's `allowed_ips`. A VIP paired before 0.23.3, outside the range, stays valid on a node that keeps its signed pair record ([docs/vip.md](vip.md), "VIPs paired before the range"). Optional; a node that replicates nothing has none. Who holds it is state, never the spec: the holder is the primary ([docs/vip.md](vip.md)). Chosen once, at installation, by the primary's installer, and handed to the replica: in a cloud mode `keel mesh invite` proposes it and carries it in the token, and `keel mesh status --json` gives it on the node that joined ([docs/mesh.md](mesh.md), "The VIP"); nothing converges it |
 | `installation.mode` | read | `simple`, `cloud_simple` or `cloud_advanced`. Chosen once, at installation: it picks the column of defaults the installer starts from, and nothing converges it. Moving a machine between modes is out of scope |
+| `installation.role` | system | Optional, `cloud_advanced` only, on an appliance whose manifest says `witness: true` (Keel Core), never with `appliance.vip`. `witness`: the etcd voter of 0057 that also observes the pairs (`overlays.etcd: enabled`); in production the tie-breaker of decision 0101, point 3 (an etcd voter, the observer, later a DNS server). `observer`: observes the pairs and is no etcd member (`overlays.etcd: disabled`): its join sends no etcd request, and it reads and writes etcd as a client of the voters. The role, not the order of the mark and the join, makes the node a voter or a client. `apply --system` writes `/var/lib/keel/observer/enabled` and enables and starts `keel-observer.service` ([docs/mesh.md](mesh.md), "The observers"); `diff` reports a role whose mark or unit is missing. Chosen at installation (confconsole's Role screen); with no role, nothing is converged and `keel mesh observer enable` works by hand as before. `keel mesh observer disable` is refused while the spec declares a role |
 | `overlays.<name>` | system | `enabled` or `disabled`, for every overlay of the resolved chain, none left out (but one an upgrade added, below) and none added. `apply --system` enables and starts, or stops and disables, the overlay's units, and derives Monit's checks from what is enabled ([docs/apply.md](apply.md)). `etcd: enabled` is refused unless `installation.mode` is `cloud_advanced` (decisions 0041 and 0048); it says only that etcd runs: its members and certificates are state ([docs/mesh.md](mesh.md), "etcd") |
 
 The words are `enabled` and `disabled`: YAML reads an unquoted `on`,

@@ -391,7 +391,7 @@ def report(etcd: Etcd, live: bool = True) -> dict:
 
 def _client(etcd: Etcd) -> bool:
     from keel.mesh import observer
-    return observer.client_only(etcd.root)
+    return observer.client_only(etcd.root, etcd.node.document())
 
 
 CLIENT = ("etcd: this node is an observer, no etcd member: it reads and"

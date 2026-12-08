@@ -277,6 +277,28 @@ class TestRefused(Case):
                 bridge.line(left)
 
 
+class TestAListenerThatEndsEarly(Case):
+    """keel#240's run 2 and this test's invite loop: a listener left by an
+    earlier invite held the port, the new listener could not bind and
+    ended at once, and the root side logged "expired unused". Now it says
+    that the listener ended before the invite was done"""
+
+    def test_a_listener_that_cannot_bind_is_said_so(self):
+        taken = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        taken.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        taken.bind(("::", self.port))
+        taken.listen(1)
+        self.addCleanup(taken.close)
+        started = Started(self.status)
+        with mock.patch("threading.excepthook"), \
+                self.assertRaises(BridgeError) as caught:
+            self.bridge(started).run()
+        self.assertIn("the listener ended before the invite was used or"
+                      " expired", str(caught.exception))
+        self.assertIn("journalctl -u keel-mesh-listen@", str(caught.exception))
+        self.assertTrue(started.stopped)
+
+
 class TestRemote(unittest.TestCase):
     def test_the_root_side_gone(self):
         left, right = socket.socketpair()
@@ -323,6 +345,53 @@ class TestUnit(unittest.TestCase):
         found.stop()
         self.assertEqual(run.calls[-1], (
             "systemctl", "stop", "keel-mesh-listen@0123456789abcdef"))
+
+    def test_the_listener_is_bound_to_the_unit_that_started_it(self):
+        """systemd stops the listener with its invite's unit: the root
+        side's own systemctl stop is killed with that unit's processes
+        (a listener outlived its invite and held the port)"""
+        run = Recorder()
+        bridge.start_unit("0123456789abcdef", "/run/x.sock", 60, run,
+                          lambda argv: None,
+                          owner="keel-mesh-invite@0123456789abcdef.service")
+        [argv] = run.calls
+        self.assertIn("--property=BindsTo=keel-mesh-invite@0123456789abcdef"
+                      ".service", argv)
+        self.assertIn("--property=After=keel-mesh-invite@0123456789abcdef"
+                      ".service", argv)
+
+    def test_a_listener_started_from_a_shell_is_bound_to_nothing(self):
+        run = Recorder()
+        bridge.start_unit("0123456789abcdef", "/run/x.sock", 60, run,
+                          lambda argv: None, owner=None)
+        self.assertFalse([one for one in run.calls[0] if "BindsTo" in one])
+
+    def test_only_the_invite_s_own_unit_binds_the_listener(self):
+        """keel mesh accept starts the listener inline, in its caller's
+        unit (a first boot service that may still be starting): no bind
+        there, nor to another invite's unit"""
+        for owner in ("confconsole-first-boot.service",
+                      "keel-mesh-invite@fedcba9876543210.service"):
+            run = Recorder()
+            bridge.start_unit("0123456789abcdef", "/run/x.sock", 60, run,
+                              lambda argv: None, owner=owner)
+            self.assertFalse([one for one in run.calls[0]
+                              if "BindsTo" in one], owner)
+        run = Recorder()
+        bridge.start_unit("0123456789abcdef", "/run/x.sock", 60, run,
+                          lambda argv: None, "access",
+                          owner="keel-access-invite@0123456789abcdef.service")
+        self.assertIn("--property=BindsTo=keel-access-invite@0123456789abcdef"
+                      ".service", run.calls[0])
+
+    def test_the_own_unit_from_the_cgroup(self):
+        self.assertEqual(bridge.own_unit(
+            "0::/system.slice/system-keel\\x2dmesh\\x2dinvite.slice/"
+            "keel-mesh-invite@0123456789abcdef.service\n"),
+            "keel-mesh-invite@0123456789abcdef.service")
+        self.assertIsNone(bridge.own_unit(
+            "0::/user.slice/user-0.slice/session-4.scope\n"))
+        self.assertIsNone(bridge.own_unit(""))
 
     def test_the_socket_is_in_the_listener_s_runtime_directory(self):
         self.assertEqual(bridge.socket_path("/", "0123456789abcdef"),

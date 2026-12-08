@@ -265,6 +265,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--limit", type=float, default=None,
         help="the longest wait in seconds (default 120)")
     hold_parser.set_defaults(handler="keel.commands.database_hold_files")
+    patroni_parser = database_actions.add_parser(
+        "patroni-role",
+        help="follow Patroni's role on this copy: the role file, and the"
+        " VIP carried or routed to the leader; what keel-patroni-role.path"
+        " runs after Patroni's callback (root, decision 0101)",
+    )
+    add_common_options(patroni_parser)
+    add_root_option(patroni_parser, "follow Patroni's role on")
+    patroni_parser.set_defaults(handler="keel.commands.database_patroni_role")
     dump_parser = database_actions.add_parser(
         "dump",
         help="dump this node's database while it is the replica of a pair,"

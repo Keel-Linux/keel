@@ -773,3 +773,54 @@ class TestMeshStatusOfAClient(Formed):
         self.assertEqual(found["healthy_voters"], None)
         found = etcdcare.report(self.d, live=False)
         self.assertEqual((found["state"], found["why"]), ("client", None))
+
+
+class TestTheRoleInTheSpec(Formed):
+    """installation.role decides voter or client, not the order of the
+    mark and the join: an installer applies the spec before the join"""
+
+    def role(self, member, role, etcd_state):
+        path = member.node.path
+        with open(path) as fob:
+            text = fob.read()
+        text = text.replace("mode: cloud_advanced\n",
+                            f"mode: cloud_advanced\n  role: {role}\n")
+        with open(path, "w") as fob:
+            fob.write(text)
+
+    def test_a_witness_marked_before_its_join_stays_a_voter(self):
+        observer.unmark(self.d.root)
+        self.role(self.d, "witness", "enabled")
+        observer.mark(self.d.root)
+        self.assertFalse(observer.client_only(self.d.root,
+                                              self.d.node.document()))
+        self.assertIsNotNone(etcd.join_request(self.d))
+
+    def test_a_declared_observer_is_a_client_before_its_mark(self):
+        observer.unmark(self.d.root)
+        self.role(self.d, "observer", "disabled")
+        self.assertTrue(observer.client_only(self.d.root,
+                                             self.d.node.document()))
+        self.assertIsNone(etcd.join_request(self.d))
+
+    def test_disable_is_refused_while_the_spec_declares_the_role(self):
+        self.role(self.d, "observer", "disabled")
+        out = []
+        with mock.patch("keel.mesh.observer.stop_unit") as stop:
+            self.assertEqual(observer.disable(self.d, out.append),
+                             exits.USAGE)
+        stop.assert_not_called()
+        self.assertTrue(observer.marked(self.d.root))
+        self.assertIn("installation.role: observer", "\n".join(out))
+
+
+class TestTheStatusOfADeclaredWitness(TestTheRoleInTheSpec):
+    def test_a_witness_marked_before_its_join_is_never_shown_a_client(self):
+        from keel.mesh import etcdcare
+        observer.unmark(self.d.root)
+        self.role(self.d, "witness", "enabled")
+        observer.mark(self.d.root)
+        found = "\n".join(etcdcare.status(self.d, live=False))
+        self.assertNotIn("no etcd member", found)
+        self.assertNotEqual(etcdcare.report(self.d, live=False)["state"],
+                            "client")

@@ -66,7 +66,6 @@ import threading
 import time
 from datetime import datetime, timezone
 
-import netns_wait
 from netns_wait import entered
 
 import etcd_netns
@@ -88,7 +87,6 @@ from keel.mesh import (
     etcdstate,
     identity,
     memberd,
-    memberlink,
     signing,
     sync,
     trust,
@@ -107,9 +105,6 @@ UPLINK = "2001:db8:f1b:{n}"
 OVERLAY = "fd00:6b65:f1b::{n}"
 VIP = "fd00:6b65:f1b::ffff:100"
 SAMPLE = 0.2
-# the longest the driver waits for a peer's members' channel to take a
-# connection through the overlay before it asks over it (keel#352)
-REACH_S = 120
 PING = "0.05"
 HEALED = int(os.environ.get("VIP_HEALED") or 30)
 CHILDREN: list[subprocess.Popen] = []
@@ -305,8 +300,7 @@ def agent_send(name: str, line: str, timeout: float = 180) -> dict:
     process = AGENTS[name]
     process.stdin.write(line + "\n")
     process.stdin.flush()
-    started = time.monotonic()
-    deadline = started + timeout
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         wait = max(0.0, deadline - time.monotonic())
         ready, _, _ = select.select([process.stdout], [], [], wait)
@@ -316,19 +310,8 @@ def agent_send(name: str, line: str, timeout: float = 180) -> dict:
         if not said:
             break
         if said.startswith("ANSWER "):
-            stage(f"{name}: {line!r} answered after"
-                  f" {time.monotonic() - started:.1f} s")
             return json.loads(said[len("ANSWER "):])
-    stage(f"{name}: no answer to {line!r} after"
-          f" {time.monotonic() - started:.1f} s")
     return {"error": f"no answer to {line!r}"}
-
-
-def stage(text: str) -> None:
-    """A line on the driver's standard error for each command: a driver
-    that the test's timeout kills says which command it waited for
-    (the postgres job, CI 2026-11-25: 1800 s and no output, keel#352)"""
-    print(f"{time.time():.3f} driver: {text}", file=sys.stderr, flush=True)
 
 
 def promote_when_etcd_answers(name: str, upto_s: float = 120) -> dict:
@@ -439,11 +422,7 @@ def driver(play=None) -> None:
     for name in NAMES:
         report.setdefault("agents", {})[name] = agent_send(name, "ready",
                                                            120)
-    # the operator's `keel vip pair`, on A, with B's overlay address,
-    # once B's members' channel takes A's connection: the pair's ask has
-    # one connect timeout, and on a loaded runner the first handshake of
-    # the tunnel can take longer (keel#352)
-    report["reached"] = agent_send("A", f"reach {OVERLAY.format(n=2)}")
+    # the operator's `keel vip pair`, on A, with B's overlay address
     report["paired"] = agent_send("A", f"pair {OVERLAY.format(n=2)}")
     for index, pid in enumerate(pids):
         tended(index, pid, roots[index], specs[index])
@@ -856,18 +835,16 @@ def command(here: vipnode.Here, words: list[str]) -> dict | None:
         said = []
         return {"code": vippromote.pair(here, words[1], said.append),
                 "said": said}
-    if words[:1] == ["reach"]:
-        return reach(here, words[1])
     if words[:1] == ["stale"]:
         return stale(here)
     if words[:1] == ["remember"]:
-        now = again(lambda: vipetcd.seen(probe(here),
+        now = again(lambda: vipetcd.seen(vipetcd.local(here),
                                          here.mesh_id())).get(VIP)
         REMEMBERED.append(now.epoch.raw)
         return {"epoch": now.epoch.epoch}
     if words[:1] == ["epoch"]:
         try:
-            now = vipetcd.seen(probe(here), here.mesh_id()).get(VIP)
+            now = vipetcd.seen(vipetcd.local(here), here.mesh_id()).get(VIP)
         except EtcdError as e:
             return {"error": str(e)[:200]}
         return {"epoch": now.epoch.epoch if now and now.epoch else None,
@@ -875,7 +852,7 @@ def command(here: vipnode.Here, words: list[str]) -> dict | None:
     if words[:1] == ["attack-keys"]:
         return attack_keys(here)
     if words[:1] == ["attack-revoke"]:
-        client = probe(here)
+        client = vipetcd.local(here)
         now = again(lambda: vipetcd.seen(client, here.mesh_id())).get(VIP)
         client.revoke(now.epoch.lease)
         return {"revoked": now.epoch.lease, "epoch": now.epoch.epoch,
@@ -884,24 +861,6 @@ def command(here: vipnode.Here, words: list[str]) -> dict | None:
 
 
 REMEMBERED: list[bytes] = []
-
-
-def reach(here: vipnode.Here, at: str, upto: float = REACH_S) -> dict:
-    """Wait until the members' channel of the member at `at` takes this
-    node's connection through the overlay, for at most `upto` s"""
-    return netns_wait.reached(
-        lambda: memberlink.connected(at, here.iface(), memberlink.PORT,
-                                     memberlink.CONNECT_TIMEOUT).close(),
-        upto)
-
-
-def probe(here: vipnode.Here):
-    """This member's etcd, asked with etcdctl's usual timeout, for what
-    the test does to etcd itself (an attack, a check of a permission).
-    The controller's short CALL_TIMEOUT is its own budget: a probe with
-    it fails as "context deadline exceeded" on a loaded runner, and
-    that is no answer about what the probe checks (keel#352)"""
-    return here.local()
 
 
 def again(call, tries: int = 5):
@@ -919,7 +878,7 @@ def attack_keys(here: vipnode.Here) -> dict:
     """What any member can do to etcd's keys without RBAC: the old claim
     and the current one, without its lease, under the holder key, then
     the key deleted"""
-    client = probe(here)
+    client = vipetcd.local(here)
     mesh = here.mesh_id()
     holder = vipetcd.key_of(mesh, VIP, vipetcd.HOLDER)
     now = again(lambda: vipetcd.seen(client, mesh)).get(VIP)
@@ -948,7 +907,7 @@ def stale(here: vipnode.Here) -> dict:
         found["channel"] = "taken"
     except LinkError as e:
         found["channel"] = f"refused: {e}"
-    client = probe(here)
+    client = vipetcd.local(here)
     # B's etcd member has just come back from its partition: it answers
     # a linearizable read once it caught up with the leader
     now = None

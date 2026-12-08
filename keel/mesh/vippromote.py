@@ -109,8 +109,9 @@ def promote(here: Here, gone: bool, out: Callable[[str], None],
         if problem:
             out(problem)
             return exits.MESH_REFUSED
-        from keel.system import dbpgfollow
-        refusal = dbpgfollow.promote_refusal(here.root, document, alone)
+        from keel.system import dbfollow, dbpgfollow
+        refusal = dbpgfollow.promote_refusal(here.root, document, alone) \
+            or dbfollow.promote_refusal(here, document, gone)
         if refusal:
             out(refusal)
             return exits.MESH_REFUSED

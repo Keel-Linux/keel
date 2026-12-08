@@ -31,9 +31,14 @@ from keel.manifest.constants import APPLIANCE
 from keel.manifest.resolve import resolve
 from keel.system import fwcheck
 
+# Monit (Debian's monit.service) keeps only CAP_DAC_READ_SEARCH,
+# CAP_NET_RAW and CAP_SYS_PTRACE: nft needs CAP_NET_ADMIN, so the check
+# runs in a transient unit of systemd, as root with every capability
+# (keel#389's real test: under Monit itself, `nft -c` failed with
+# "Operation not permitted" and Monit restarted keel-firewall.service)
 BLOCK = (
-    'check program keel-firewall with path "/usr/bin/python3 -B -m keel'
-    ' firewall check"\n'
+    'check program keel-firewall with path "/usr/bin/systemd-run --quiet'
+    ' --wait --pipe --collect /usr/bin/python3 -B -m keel firewall check"\n'
     '    start program = "/usr/bin/systemctl start keel-firewall.service"\n'
     '    restart program = "/usr/bin/systemctl restart'
     ' keel-firewall.service"\n'

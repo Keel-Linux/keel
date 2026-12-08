@@ -121,16 +121,54 @@ class Unit:
         self.run(("systemctl", "stop", self.name))
 
 
+CGROUP = "/proc/self/cgroup"
+
+
+def own_unit(text: str | None = None) -> str | None:
+    """The systemd service this process runs in, from its cgroup, or None
+    (a shell's session scope)"""
+    if text is None:
+        try:
+            with open(CGROUP) as fob:
+                text = fob.read()
+        except OSError:
+            return None
+    for line in text.splitlines():
+        last = line.rpartition("/")[2].strip()
+        if last.endswith(".service"):
+            return last
+    return None
+
+
+OWNER = object()
+
+
 def start_unit(invite_id: str, path: str, seconds: int,
                run: Callable[[tuple[str, ...]], str | None],
                output: Callable[[tuple[str, ...]], str | None],
-               kind: str = "mesh") -> Unit:
+               kind: str = "mesh", owner: object = OWNER) -> Unit:
     """Start keel-mesh-listen@<id> (keel-access-listen@<id> for an
-    enrolment); raises BridgeError"""
+    enrolment); raises BridgeError
+
+    Bound to the service that starts it (keel-mesh-invite@<id>): systemd
+    stops the listener with it. The root side's own `systemctl stop` in
+    its cleanup runs in that service's control group, which systemd is
+    killing at the same time, and lost the race: a listener outlived its
+    invite and held the port, and the next invite on that port could not
+    bind."""
     name = unit(invite_id, kind)
     runtime = RUNTIMES[kind].format(id=invite_id)
+    bound_to = own_unit() if owner is OWNER else owner
+    if not (isinstance(bound_to, str)
+            and bound_to.endswith(f"@{invite_id}.service")):
+        # only the invite's own unit (keel-mesh-invite@<id>,
+        # keel-access-invite@<id>): keel mesh accept starts the listener
+        # inline, in its caller's unit, which may still be starting
+        bound_to = None
+    binds = (f"--property=BindsTo={bound_to}",
+             f"--property=After={bound_to}") if bound_to else ()
     problem = run(("systemd-run", f"--unit={name}", "--collect", "--quiet",
-                   f"--property=RuntimeMaxSec={seconds}",
+                   f"--property=RuntimeMaxSec={seconds}", *binds,
                    f"--property=RuntimeDirectory={runtime}",
                    "--property=RuntimeDirectoryMode=0700",
                    *(f"--property={one}" for one in LISTENER_PROPERTIES),
@@ -278,8 +316,23 @@ class Bridge:
         while True:
             data = line(conn)
             if data is None:
+                self.ended()
                 return
             send(conn, answered(self.admitter, data))
+
+    def ended(self) -> None:
+        """The listener closed its end: it is done, or it ended before
+        the invite was (it could not bind its port, it failed); raises
+        BridgeError then, so the log does not say the invite expired"""
+        admitter = self.admitter
+        done = admitter.joined is not None or admitter.cancelled or \
+            admitter.confirmed is not None
+        if done or admitter.clock() >= self.params.expires:
+            return
+        raise BridgeError(
+            "the listener ended before the invite was used or expired;"
+            f" journalctl -u {unit(self.params.invite_id, self.params.kind)}"
+            " says why")
 
 
 class Remote:
