@@ -1923,6 +1923,36 @@ class TestTheHolderInDoubt(FollowTestCase):
         self.assertTrue(os.path.exists(os.path.join(
             self.all[0].root, dbfollow.SEMI_SYNC_HELD)))
 
+    def test_in_doubt_the_holder_keeps_the_hold_it_took(self):
+        """keel#420: the follow that fences a holder in doubt held the
+        commits and then, through the replica's statements, put
+        wait_no_slave OFF, sync_binlog 0 and turned semi-synchronous
+        replication off and on: the hold was gone when the doubt ended"""
+        self.pair_nodes()
+        self.mark(0)
+        server = Server()
+        found = self.follow(0, server)
+        text = "".join(server.sent)
+        self.assertIn("rpl_semi_sync_master_wait_no_slave = ON", text)
+        self.assertNotIn("rpl_semi_sync_master_wait_no_slave = OFF", text,
+                         found.lines)
+        self.assertNotIn("rpl_semi_sync_master_enabled = OFF", text)
+        self.assertNotIn("sync_binlog = 0", text)
+        self.assertEqual(server.held, "1")
+        self.assertIn("SET GLOBAL read_only = ON", text)
+
+    def test_an_unproven_claim_is_read_only_and_not_a_replica(self):
+        """keel#420: the unproven path makes the server read only and
+        sends none of the replica's statements"""
+        self.pair_nodes()
+        server = Server()
+        with mock.patch.object(dbfollow.vipnet, "carried",
+                               return_value=False):
+            self.follow(0, server)
+        text = "".join(server.sent)
+        self.assertNotIn("sync_binlog = 0", text)
+        self.assertNotIn("rpl_semi_sync_master_enabled = OFF", text)
+
     def test_out_of_doubt_the_holder_keeps_the_hold(self):
         """keel#413: a holder whose doubt ended goes on holding every
         commit for the replica; only keel database watch lets it commit

@@ -669,7 +669,7 @@ def _in_doubt(root: str, state: DatabaseState, vip: str, found: Followed,
     (the fence of keel#186), until one is confirmed. A write that waits
     for a cut replica would otherwise return OK when the dump thread to
     it ends, about 12.6 s after the cut, before the release (keel#195)"""
-    if not _read_only(root, state, found, runner):
+    if not _read_only(root, state, found, runner, replica=False):
         return
     found.say(f"read only: the lease of {vip} has had no renewal the"
               " majority confirmed, so this node may be cut off; it takes"
@@ -680,7 +680,7 @@ def _unproven(root: str, state: DatabaseState, found: Followed,
               runner) -> None:
     """This node's own claim, not proven: read only and locked, and
     nothing else, until the VIP is on wg0 (keel#104)"""
-    if not _read_only(root, state, found, runner):
+    if not _read_only(root, state, found, runner, replica=False):
         return
     what = "this node's claim of" if state.pair.claimed else \
         "this node holds no claim of"
@@ -701,8 +701,12 @@ FENCED = (
 
 
 def _read_only(root: str, state: DatabaseState, found: Followed,
-               runner) -> bool:
-    """read_only on, the drop-in, the root lock; whether all went"""
+               runner, replica: bool = True) -> bool:
+    """read_only on, the drop-in, the root lock; whether all went. With
+    `replica`, the replica's statements too: the commits an old holder
+    held woken, and REPLICA_DURABLE. A holder in doubt and an unproven
+    claim are no replica: they keep the hold the doubt engaged and
+    sync_binlog 1 (keel#420)"""
     if state.reading.read_only.value is not True:
         # the fence (keel#186): read_only while the client connections
         # are killed, so a write that waits for the ACK gets no OK
@@ -718,6 +722,8 @@ def _read_only(root: str, state: DatabaseState, found: Followed,
     if problem:
         found.fail(problem)
         return False
+    if not replica:
+        return True
     # before REPLICA_DURABLE, which puts wait_no_slave OFF: the hold is
     # still seen
     _wake_held(found, runner)
