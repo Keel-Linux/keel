@@ -816,6 +816,10 @@ def entry_of(root: str, name: str) -> dict:
                                       f"/rest/db/status?folder={folder}")
         found["needDeletes"] = status.get("needDeletes")
         found["pullErrors"] = status.get("pullErrors")
+        if status.get("pullErrors"):
+            errors = filesync_api.request(
+                key, "GET", f"/rest/folder/errors?folder={folder}")
+            found["errors"] = (errors or {}).get("errors")
     except (filesync_api.ApiError, TypeError, AttributeError) as e:
         found["error"] = str(e)
     return found
