@@ -110,6 +110,8 @@ DROPIN_MODE = 0o644
 GTID_QUESTION = mariadb.QUIET_CLIENT + (
     "--execute", "SELECT @@gtid_binlog_state, @@gtid_binlog_pos")
 LOG_BIN_QUESTION = mariadb.QUIET_CLIENT + ("--execute", "SELECT @@log_bin")
+READ_ONLY_QUESTION = mariadb.QUIET_CLIENT + ("--execute",
+                                           "SELECT @@read_only")
 # what the first pairing asks of this server (keel 0.23.84): its server
 # id, its current position and its slave position
 OWN_QUESTION = mariadb.QUIET_CLIENT + (
@@ -318,6 +320,8 @@ def _fence_in_doubt(root: str, spec: str, found: Followed, runner) -> None:
     pair = dbpair.observe_pair(root, doc)
     if pair is None:
         return
+    if pair.role == REPLICA:
+        _fence_moved(root, doc, pair, found, runner)
     if not vipstate.unconfirmed(root, pair.vip) or \
             dbpair.role_of(pair, str(server.get("role") or "")) != PRIMARY:
         _semi_sync_back(root, found, runner)
@@ -340,6 +344,35 @@ def _fence_in_doubt(root: str, spec: str, found: Followed, runner) -> None:
               " the majority confirmed (keel#195, keel#366); every commit"
               " waits for the replica and READ_ONLY ADMIN is taken first"
               " (keel#377)" + FENCED)
+
+
+def _fence_moved(root: str, doc: dict, pair, found: Followed,
+                 runner) -> None:
+    """The #386 comment (load 40 to 74): the old holder knew the other
+    member's claim 16 s after it dropped the VIP, and its server stayed
+    writable until the follow behind the lock of keel database watch
+    made it read only, 2 min 23 s in all; a background job of the
+    application committed there through the local socket, and the node
+    diverged. A node whose VIP state names another holder (or that
+    released, or was fenced) and whose server is writable is made read
+    only with its clients ended here, before the lock and before any
+    ask. A server that is read only already, or that does not answer,
+    is left to the rest of the run: no kill of the clients each 30 s.
+    The VIP's state is read again after the server's answer: a claim of
+    this node taken meanwhile, whose promotion made the server writable,
+    is never fenced on the older read"""
+    if (_ask(runner, READ_ONLY_QUESTION) or "").strip() != "0":
+        return
+    again = dbpair.observe_pair(root, doc)
+    if again is None or again.role != REPLICA:
+        return
+    problem = dbreadonly.fence(runner)
+    if problem:
+        found.fail(f"the server could not be made read only after the move"
+                   f" of {pair.vip}: {problem}")
+        return
+    found.say(f"read only first: another member holds {pair.vip}, and this"
+              " server was writable" + FENCED)
 
 
 def _semi_sync_back(root: str, found: Followed, runner) -> None:

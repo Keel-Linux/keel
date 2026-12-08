@@ -139,6 +139,8 @@ class Server:
                 out = "keel:account\n"
         elif "SHOW REPLICA STATUS" in asked:
             out = self.status()
+        elif asked == "SELECT @@read_only":
+            out = "1\n" if self.read_only == "ON" else "0\n"
         elif asked == "SELECT @@log_bin":
             out = f"{self.log_bin}\n"
         elif asked == dbfollow.OWN_QUESTION[-1]:
@@ -1495,6 +1497,86 @@ class TestTheFenceOfACaughtUpReplica(FollowTestCase):
                                              maria))
 
 
+class TestTheOldHolderFencedFirst(FollowTestCase):
+    """The #386 comment (Nextcloud failure campaign, 2026-12-07, load 40
+    to 74): the holder lost the VIP at 06:52:00 and knew the other
+    member's claim at 06:52:16, but its server stayed writable until
+    the follow behind the lock of keel database watch made it read only,
+    after 06:52:48, when a background job of the application committed
+    a transaction there through the local socket. The node was diverged
+    and a person reseeded it. A node whose VIP state names another
+    holder, and whose server is writable, is fenced first, before the
+    lock and before any ask of the other member"""
+
+    def moved(self) -> None:
+        self.pair_nodes()
+        self.assertEqual(vippromote.promote(self.all[1], False,
+                                            lambda line: None), 0)
+
+    def test_a_writable_old_holder_is_fenced_before_the_lock(self):
+        self.moved()
+        server = Server(read_only="OFF", binlog_state="0-1-10",
+                        binlog_pos="0-1-10", holder_state="0-1-10,0-2-20")
+        seen: list[bool] = []
+        real = dbfollow._learn
+
+        def learn(*args, **kwargs):
+            seen.append("SET GLOBAL read_only = ON;\n" in server.sent)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(dbfollow, "_learn", side_effect=learn):
+            found = self.follow(0, server)
+        self.assertEqual(seen, [True])
+        self.assertTrue(any(one.startswith("read only first: another"
+                                           " member holds")
+                            for one in found.lines), found.lines)
+        self.assertNotIn("SET GLOBAL read_only = OFF;\n", server.sent)
+
+    def test_the_fence_first_does_not_wait_for_the_lock(self):
+        self.moved()
+        server = Server(read_only="OFF")
+        found = dbfollow.Followed()
+        with mock.patch.object(dbfollow, "_follow") as rest, \
+                mock.patch("keel.system.dbreadonly.replication_locked",
+                           side_effect=TimeoutError("the lock is held")):
+            dbfollow.follow(self.all[0].root, self.all[0].node.path, False,
+                            found, runner=server)
+        rest.assert_not_called()
+        self.assertIn("SET GLOBAL read_only = ON;\n", server.sent)
+
+    def test_a_read_only_old_holder_is_not_fenced_again(self):
+        """No kill of the clients each 30 s on a replica"""
+        self.moved()
+        found = dbfollow.Followed()
+        with mock.patch("keel.system.dbreadonly.fence") as fenced:
+            dbfollow._fence_in_doubt(self.all[0].root, self.all[0].node.path,
+                                     found, Server(read_only="ON"))
+        fenced.assert_not_called()
+
+    def test_a_claim_taken_after_the_first_read_is_not_fenced(self):
+        """The promotion of this node can make the server writable
+        between the first read of the VIP's state and the question"""
+        self.moved()
+        stale = dbpair.observe_pair(self.all[0].root,
+                                    self.all[0].node.document())
+        now = __import__("dataclasses").replace(stale, role="primary")
+        found = dbfollow.Followed()
+        with mock.patch("keel.system.dbreadonly.fence") as fenced, \
+                mock.patch.object(dbpair, "observe_pair",
+                                  side_effect=[stale, now]):
+            dbfollow._fence_in_doubt(self.all[0].root, self.all[0].node.path,
+                                     found, Server(read_only="OFF"))
+        fenced.assert_not_called()
+
+    def test_the_holder_itself_is_not_fenced_first(self):
+        self.moved()
+        found = dbfollow.Followed()
+        with mock.patch("keel.system.dbreadonly.fence") as fenced:
+            dbfollow._fence_in_doubt(self.all[1].root, self.all[1].node.path,
+                                     found, Server(read_only="OFF"))
+        fenced.assert_not_called()
+
+
 class TestTheOldPrimaryAtBoot(FollowTestCase):
     """keel#104: a stale claim of its own never makes a server writable.
     The node is read only from its first second (the role's drop-in),
@@ -1865,9 +1947,11 @@ class TestTheHolderInDoubt(FollowTestCase):
         self.pair_nodes()
         self.mark(1)
         found = dbfollow.Followed()
+        # read only, as a replica is: a writable one is fenced first for
+        # another reason (TestTheOldHolderFencedFirst)
         with mock.patch("keel.system.dbreadonly.fence") as fenced:
             dbfollow._fence_in_doubt(self.all[1].root, self.all[1].node.path,
-                                     found, Server())
+                                     found, Server(read_only="ON"))
         fenced.assert_not_called()
 
     def test_a_read_only_holder_in_doubt_stays_read_only(self):
