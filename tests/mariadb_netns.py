@@ -290,7 +290,14 @@ def database_command(here, words: list[str]) -> dict | None:
     if words[:1] == ["semisync"]:
         from keel.system import dbsemisync
         found = dbsemisync.read()
-        return {"semi": None if found is None else vars(found)}
+        # what else the server says: a restart boots read only with the
+        # drop-in's values (wait_no_slave OFF), which the hold is not
+        extra = sql("SELECT @@read_only, @@rpl_semi_sync_master_timeout,"
+                    " @@rpl_semi_sync_master_enabled, (SELECT"
+                    " VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS"
+                    " WHERE VARIABLE_NAME = 'UPTIME')")
+        return {"semi": None if found is None else vars(found),
+                "server": extra.get("out"), "log": FOLLOWER.log[-3:]}
     if words[:1] == ["sql-as-root-tcp"]:
         return sql(" ".join(words[1:]), "root", "::1")
     if words[:1] == ["repl-probe"]:

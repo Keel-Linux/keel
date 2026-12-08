@@ -236,8 +236,12 @@ class TestAMariadbPairOnAPoorNetwork(unittest.TestCase):
         self.assertNotEqual(held.get("code"), 0, {
             key: found.get(key) for key in (
                 "k270_held_write", "k270_semi_before", "k270_semi_held")})
+        # held, or fenced: a cut of etcd's leader puts the holder in
+        # doubt, and the fence makes it read only (keel#195), where a
+        # write gets an error, never an OK
         semi = (found["k270_semi_held"] or {}).get("semi") or {}
-        self.assertTrue(semi.get("held"), found["k270_semi_held"])
+        fenced = "ERROR 1290" in str(held.get("err"))
+        self.assertTrue(semi.get("held") or fenced, found["k270_semi_held"])
         after = (found["k270_semi_after"] or {}).get("semi") or {}
         self.assertFalse(after.get("held"), {
             key: found.get(key) for key in (
