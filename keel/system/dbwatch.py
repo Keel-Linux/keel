@@ -166,6 +166,9 @@ def watch(root: str, spec: str, out: Callable[[str], None],
     except (NodeError, ValueError) as e:
         err(f"database watch: {e}")
         return exits.APPLY_FAILED
+    from keel.system import dbpatroni
+    if dbpatroni.patroni_spec(doc) is not None:
+        return _patroni(root, doc, out, err)
     pair = dbpair.observe_pair(root, doc)
     if pair is None:
         out("database watch: this node declares no appliance.vip; nothing"
@@ -183,6 +186,8 @@ def watch(root: str, spec: str, out: Callable[[str], None],
             code = exits.APPLY_FAILED
         mismatch = reading is not None and needs_follow(root, pair, reading,
                                                         doc)
+        if reading is not None and reading.semi_sync.known:
+            durability(pair, reading, out)
     else:
         # a pair of files only (decision 0076): no server, no certificate
         # of a server; the folders' role against the VIP's
@@ -221,6 +226,48 @@ def watch(root: str, spec: str, out: Callable[[str], None],
     # a failed dump or one too old, on the replica
     dbdump.watch(root, doc, pair, err)
     return code
+
+
+DURABILITY_QUESTION = mariadb.QUIET_CLIENT + (
+    "--execute", "SELECT @@sync_binlog, @@innodb_flush_log_at_trx_commit")
+
+
+def durability(pair: dbpair.PairState, reading, out,
+               runner=subprocess.run) -> None:
+    """keel#387: a writable holder syncs its binary log and InnoDB at each
+    commit, a read-only replica its InnoDB only (keel.system.dbmariadb.
+    REPLICA_DURABLE); set when the server differs, so a pair that an older
+    keel left at sync_binlog 0 gets it at the first run after the
+    upgrade. A read-only holder (in doubt, or at its promotion) is left
+    to keel database follow, which sets 1 before it takes writes"""
+    read_only = reading.read_only.value
+    if pair.role == dbpair.PRIMARY and read_only is False:
+        wanted, statements = ("1", "1"), mariadb.HOLDER_DURABLE
+    elif pair.role == dbpair.REPLICA and read_only is True:
+        wanted, statements = ("0", "1"), mariadb.REPLICA_DURABLE
+    else:
+        return
+    try:
+        done = runner(list(DURABILITY_QUESTION), capture_output=True,
+                      text=True, check=False)
+    except OSError:
+        return
+    now = tuple((done.stdout or "").split())
+    if done.returncode != 0 or len(now) != 2 or now == wanted:
+        return
+    try:
+        sent = runner(list(mariadb.CLIENT), input=statements,
+                      capture_output=True, text=True, check=False)
+    except OSError as e:
+        out(f"database watch: sync_binlog {wanted[0]} not set: {e}")
+        return
+    if sent.returncode != 0:
+        out(f"database watch: sync_binlog {wanted[0]} not set:"
+            f" {(sent.stderr or '').strip()}")
+        return
+    out(f"database watch: sync_binlog {now[0]} and"
+        f" innodb_flush_log_at_trx_commit {now[1]} set to {wanted[0]} and"
+        f" {wanted[1]} for the {pair.role} (keel#387)")
 
 
 def needs_follow(root: str, pair: dbpair.PairState, reading,
@@ -522,6 +569,20 @@ def certificate(root: str, doc: dict, spec: str, pair: dbpair.PairState,
                 " (a running PostgreSQL keeps its SSL files until the"
                 " next restart)")
     return True
+
+
+def _patroni(root: str, doc: dict, out: Callable[[str], None],
+             err: Callable[[str], None]) -> int:
+    """A Patroni copy (0101): its role and VIP, the fallback alert"""
+    from keel.monitor import alerting
+    from keel.network import live
+    from keel.system import patronirole
+    code = patronirole.watch(
+        root, doc, out,
+        lambda title, text: alerting.alert(root, err, title, text,
+                                           patronirole.CHECK),
+        live.run, live.output)
+    return exits.APPLY_FAILED if code else exits.OK
 
 
 def _read_state(root: str) -> dict:

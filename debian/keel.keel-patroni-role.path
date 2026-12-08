@@ -1,0 +1,13 @@
+# Patroni's callback writes the new role of a copy under /run/keel/patroni
+# (handbook decision 0101); keel database patroni-role then carries or
+# routes the VIP as root. Patroni runs its callbacks as postgres, which
+# cannot change wg0, so this path unit is the seam between them.
+[Unit]
+Description=Run keel database patroni-role when Patroni changes a role
+
+[Path]
+PathChanged=/run/keel/patroni
+Unit=keel-patroni-role.service
+
+[Install]
+WantedBy=multi-user.target

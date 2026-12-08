@@ -197,7 +197,7 @@ def unlock(root: str, runner=subprocess.run) -> str | None:
 
 def promote(
     root: str, action, runner=subprocess.run, clock=time.monotonic,
-    sleep=time.sleep, spawn=None, may_write=None,
+    sleep=time.sleep, spawn=None, may_write=None, before_writes: str = "",
 ) -> str | None:
     """Stop receiving, drain, then take writes; None on success, else
     why not
@@ -232,6 +232,11 @@ def promote(
     may not take writes now (its claim no longer proven, or the doubt of
     keel#195 came during the drain, keel#384), or None. Refused, nothing
     is promoted and the I/O thread is started again.
+
+    `before_writes` goes in the client of read_only OFF, after the drain
+    (keel#387: sync_binlog 1 set before the drain made each event the SQL
+    thread applied sync the binary log). A client that fails stops at the
+    failed statement, so read_only stays on.
     """
     values, problem = _status(runner)
     if problem:
@@ -262,13 +267,13 @@ def promote(
     if problem or _received(drained, after) or \
             not _killing(runner, stopping):
         return _promote_in_order(runner, stopping, action.timeout, clock,
-                                 sleep, may_write)
+                                 sleep, may_write, before_writes)
     refusal = may_write() if may_write is not None else None
     if refusal:
         _waited(stopping)
         return f"not promoted: {refusal}" + _resume(runner)
     writable = mariadb.set_read_only(False)
-    problem = _send(runner, writable.text)
+    problem = _send(runner, before_writes + writable.text)
     if problem:
         _waited(stopping)
         return f"{writable.summary} failed: {problem}"
@@ -532,7 +537,8 @@ def _received(drained: dict[str, str], after: dict[str, str]) -> bool:
 
 
 def _promote_in_order(runner, stopping, timeout: int, clock,
-                      sleep, may_write=None) -> str | None:
+                      sleep, may_write=None,
+                      before_writes: str = "") -> str | None:
     """The old order: the stop waited for, the SQL thread started and
     drained again, then STOP SLAVE, RESET SLAVE ALL, read_only off"""
     problem = _waited(stopping)
@@ -546,7 +552,11 @@ def _promote_in_order(runner, stopping, timeout: int, clock,
     if refusal:
         return f"not promoted: {refusal}" + _resume(runner)
     statements = mariadb.promote()
-    problem = _send(runner, statements.text)
+    # mariadb.promote's order, with the statements before writes last
+    # before read_only OFF
+    text = (mariadb.stop_replicating().text + before_writes
+            + mariadb.set_read_only(False).text)
+    problem = _send(runner, text)
     if problem:
         return f"{statements.summary} failed: {problem}"
     return None

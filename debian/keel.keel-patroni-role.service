@@ -1,0 +1,9 @@
+[Unit]
+Description=keel database: the role file and the VIP follow Patroni
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+ConditionPathExists=/run/keel/patroni
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/keel database patroni-role

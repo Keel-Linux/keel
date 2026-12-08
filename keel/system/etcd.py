@@ -42,6 +42,7 @@ from keel.mesh import etcdconf, etcdstate
 from keel.mesh.etcdstate import Cluster, StateError
 from keel.network import wireguard
 from keel.system.actions import Action, Note, Refuse, Run, WriteFile
+from keel.system.dbpatroni import patroni_spec
 
 OVERLAY = "etcd"
 USER = "etcd"
@@ -66,6 +67,9 @@ class EtcdState:
     started: bool = True
     # net.ipv4.tcp_retries2 now, on a live system (None under --root)
     retries_live: str | None = None
+    # the JSON gateway for Patroni (decision 0101): on a node that
+    # declares a Patroni database
+    gateway: bool = False
 
 
 def wanted_files(root: str) -> dict[str, str | None]:
@@ -101,7 +105,8 @@ def observe_etcd(tree: Tree, doc: dict) -> EtcdState:
         has_user=USER in passwd_entries(tree.read(PASSWD)),
         initialized=os.path.isdir(tree.path(INITIALIZED)),
         started=tree.exists(etcdstate.STARTED),
-        retries_live=None if live is None else live.strip())
+        retries_live=None if live is None else live.strip(),
+        gateway=patroni_spec(doc) is not None)
 
 
 def waiting(state: EtcdState | None) -> bool:
@@ -148,7 +153,8 @@ def plan_etcd(state: EtcdState, live: bool) -> tuple[list[Action], bool]:
             f"write /{etcdstate.STARTED}: keel starts etcd here for this"
             " mesh's cluster"))
     environment = etcdconf.environment(
-        state.address, state.cluster, etcdconf.CRL in state.wanted)
+        state.address, state.cluster, etcdconf.CRL in state.wanted,
+        state.gateway)
     if state.current[etcdconf.ENVIRONMENT] != environment:
         actions.append(WriteFile(etcdconf.ENVIRONMENT, environment,
                                  PUBLIC_MODE, None,
