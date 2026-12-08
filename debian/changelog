@@ -19,6 +19,11 @@ keel (0.23.161) unstable; urgency=medium
     doubt ended keeps the hold. The position record says alone only when
     a commit can be acknowledged with no copy. docs/replication.md says
     how.
+  * keel#415: the reseed of an old holder whose errant tail was never
+    acknowledged (D10 of keel#387) waits until the holder says read_only
+    is off. A claim whose promotion was refused stays read only and can
+    replicate from this node, so a copy of it was a copy of this node's
+    own replica.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Tue, 08 Dec 2026 12:00:00 +0000
 
