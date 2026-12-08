@@ -42,6 +42,7 @@ from keel.spec.validate_monitor import validate_monitor
 from keel.spec.validate_network import validate_network
 from keel.spec.validate_patroni import validate_voter
 from keel.spec.validate_secret import validate_secret
+from keel.spec.validate_store import validate_object_store
 
 
 def validate(doc: dict, *, check_secret_files: bool = True,
@@ -100,6 +101,7 @@ def validate(doc: dict, *, check_secret_files: bool = True,
     errors.extend(validate_voter(doc))
     errors.extend(against_manifests(doc, facts))
     errors.extend(validate_firewall(doc))
+    errors.extend(validate_object_store(doc, check_secret_files))
     return errors
 
 

@@ -1888,6 +1888,52 @@ pair first when there is none (root, live system only); only the public
 key is printed. `keel network wireguard suggest-address` prints a fresh
 unique local address for the first node of a set.
 
+**object_store** (`/etc/garage.toml`, `/var/lib/garage/meta/node_key`,
+`/etc/nginx/conf.d/keel-garage-endpoint.conf`; handbook decision 0103)
+
+The last step, after `network.overlay`, so `wg0` carries the mesh
+address that Garage binds to. The package `keel-overlay-garage` gives
+the `garage` user and `garage.service`. The step `overlays.garage` only
+enables the unit: Garage makes a random node key when it starts with
+none, so this step starts it, after the key is there.
+
+- **The node key.** Garage reads `/var/lib/garage/meta/node_key` (64
+  bytes: the Ed25519 seed, then the public key, mode 0600) and
+  `node_key.pub`. keel derives the seed as HMAC-SHA256 with the 32 bytes
+  of the RPC secret as the key, over `keel garage node key v1`, a NUL
+  byte and the mesh address in its compressed form. openssl gives the
+  public key; the seed goes on its standard input. Each node thus knows
+  the node id of each peer, and `bootstrap_peers` names them. A key that
+  differs is replaced only while Garage has not run on the node (no
+  `db.sqlite` in the metadata directory). A node that ran is a member
+  of the cluster under its old key, so keel refuses and says why.
+- **The secret.** `/var/lib/garage/rpc_secret`, mode 0600, owned by
+  `garage`: Garage refuses a secret file that another user can read.
+  It is under `/var/lib`, so it is never in `/etc/.git`.
+- **`/etc/garage.toml`.** `replication_factor = 3`,
+  `consistency_mode = "consistent"`, `db_engine = "sqlite"`,
+  `metadata_fsync = true`, `data_fsync = true`, RPC (port 3901) and S3
+  (port 3900, region `garage`) on the mesh address of the node, the
+  admin API on `[::1]:3903`, `rpc_secret_file` on the copy above.
+- **The local endpoint**, where `/etc/nginx/conf.d` exists: Nginx on
+  `127.0.0.1:3909`, `coraza off`, the Garage of the node first
+  (`max_fails=1 fail_timeout=5s`) and the Garage of each peer as a
+  `backup`, keepalive, `proxy_next_upstream error timeout http_502
+  http_503 http_504` with 3 tries, the `Host` header unchanged so the
+  signature stays valid, and no limit on the body. Then `nginx -t`: a
+  file that Nginx refuses (for example `coraza off` where the Coraza
+  module is not loaded) is put back as it was, or removed when it was
+  not there, and the step fails. Then a reload of `nginx.service`.
+- **The unit.** `systemctl start garage.service` when it does not run,
+  and `systemctl restart garage.service` when the key, the secret or
+  the configuration changed. Under `--root` nothing runs.
+
+The firewall opens ports 3900 and 3901 on `wg0` only, from the manifest
+of the overlay (`expose: mesh`). `keel diff` gives one row,
+`object_store.files`: drift when the next apply would write a file or
+start Garage, with what it would do; the secret and the key are never
+shown.
+
 ### Failures and exit codes
 
 A failed action, and a refusal, fail their field: the actions after it in
