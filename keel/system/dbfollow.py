@@ -124,6 +124,10 @@ WAITS_FOR_BINARY_LOG = (
     " keel spec apply writes the pair's configuration and then copies it"
 )
 HOLDER_GTID_SQL = "SELECT @@gtid_binlog_state, @@gtid_slave_pos"
+# keel#415: whether the holder is writable. A claim whose promotion was
+# refused (keel#287) stays read only and can replicate from this node; a
+# reseed from it then copies this node's own replica
+HOLDER_WRITABLE_SQL = "SELECT @@read_only"
 # what this replica applied: its binary log (log_slave_updates) and its
 # slave position, which a reseed sets from the dump (keel#192)
 APPLIED_QUESTION = mariadb.QUIET_CLIENT + (
@@ -1195,6 +1199,12 @@ def _rejoin(root: str, host: str, port: int, state: DatabaseState,
         if why is None:
             _diverged(root, state, host, errant, found, kept)
             return
+        if not _holder_writable(root, host, port, state, runner):
+            found.fail(f"the holder at [{host}]:{port} is not writable"
+                       " yet (its promotion did not happen, and it can"
+                       " replicate from this node): the reseed waits for"
+                       " it; nothing was changed (keel#415)")
+            return
         found.say(f"{len(errant)} errant GTID(s) ({dbgtid.describe(errant)})"
                   f" were never acknowledged: {why}; this node is reseeded"
                   f" from the holder, the dump kept at {kept}")
@@ -1438,6 +1448,24 @@ def _holder_gtid(root: str, host: str, port: int, state: DatabaseState,
                 "--execute", HOLDER_GTID_SQL))
     except OSError:
         return None
+
+
+def _holder_writable(root: str, host: str, port: int,
+                     state: DatabaseState, runner) -> bool:
+    """keel#415: True only when the holder said read_only is off, as
+    `repl` over TLS"""
+    try:
+        with dbseed.spool(root) as directory:
+            options = dbseed.write_options(
+                directory, host, port, state.credential.value,
+                dbtls.options_lines(root))
+            answer = _ask(runner, (
+                "mariadb", f"--defaults-extra-file={options}",
+                dbseed.CONNECT_TIMEOUT, "--batch", "--skip-column-names",
+                "--execute", HOLDER_WRITABLE_SQL))
+    except OSError:
+        return False
+    return (answer or "").strip() == "0"
 
 
 def _kept_dump(root: str, gtid_state: str) -> str | None:

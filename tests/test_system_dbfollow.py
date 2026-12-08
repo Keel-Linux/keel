@@ -78,6 +78,9 @@ class Server:
         self.holder_state, self.holder_pos = holder_state, holder_pos
         self.sql_running = sql_running
         self.holder_down = holder_down
+        # keel#415: the holder's read_only, which a claim whose promotion
+        # was refused keeps on while it replicates from this node
+        self.holder_read_only = "0"
         self.bypass = bypass
         self.dump_fails = dump_fails
         self.slave_pos = slave_pos
@@ -139,6 +142,8 @@ class Server:
                     else b"ERROR 2002 cannot connect")
             if "gtid_binlog_state, @@gtid_slave_pos" in asked:
                 out = f"{self.holder_state}\t{self.holder_pos}\n"
+            elif asked == dbfollow.HOLDER_WRITABLE_SQL:
+                out = f"{self.holder_read_only}\n"
             elif "USER_PRIVILEGES" in asked:
                 out = "SELECT\nREPLICATION SLAVE\nSHOW VIEW\nEVENT\nTRIGGER\n"
             elif "mysql.user" in asked:
@@ -741,7 +746,8 @@ class TestTheReplica(FollowTestCase):
                                sample_age: float = 1.0,
                                errant_server: str = "2",
                                sample: bool = True,
-                               timeout_ms: int | None = 30000):
+                               timeout_ms: int | None = 30000,
+                               holder_read_only: str = "0"):
         """The old primary B (server id 2) logged 0-2-25 that the holder
         lacks (D10 of the real test of keel#387: a power-off under
         writes). Its last local position sample is `sample_age` s older
@@ -766,6 +772,7 @@ class TestTheReplica(FollowTestCase):
         server = Server(binlog_state=f"0-{errant_server}-25",
                         binlog_pos=f"0-{errant_server}-25",
                         holder_state="0-1-5,0-2-20", server_id="2")
+        server.holder_read_only = holder_read_only
         with mock.patch.object(dbfollow, "_seed") as seeded, \
                 mock.patch("keel.monitor.alerting.alert",
                            return_value=True) as alerted:
@@ -784,6 +791,22 @@ class TestTheReplica(FollowTestCase):
         self.assertEqual(alerted.call_count, 1)
         self.assertIn("rejoin-", alerted.call_args.args[3])
         self.assertIn("never acknowledged", alerted.call_args.args[3])
+
+    def test_a_holder_that_is_not_writable_yet_is_not_copied(self):
+        """keel#415: the peer claimed, its promotion was refused, and it
+        replicated from this node again. A reseed then dropped this
+        node's databases and loaded a dump of its own replica: no copy
+        is taken until the holder is writable, and nothing is changed"""
+        found, seeded, _ = self.errant_after_power_off(holder_read_only="1")
+        seeded.assert_not_called()
+        self.assertIn("not writable", found.problem)
+        self.assertIn("keel#415", found.problem)
+        self.assertIsNone(dbfollow.diverged(self.all[1].root))
+
+    def test_a_holder_whose_read_only_cannot_be_read_is_not_copied(self):
+        found, seeded, _ = self.errant_after_power_off(holder_read_only="")
+        seeded.assert_not_called()
+        self.assertIn("not writable", found.problem)
 
     def test_an_errant_tail_of_a_node_that_committed_alone_is_refused(self):
         found, seeded, alerted = self.errant_after_power_off(alone=True)

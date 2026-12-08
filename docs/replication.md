@@ -648,7 +648,13 @@ own address, under TLS.
   is the fact the record in etcd gave the gate of keel#271
   when the holder was promoted, so the proof adds no limit to the one
   that gate names. Otherwise the node stays diverged and alerted as
-  above; the alert names the dump.
+  above; the alert names the dump. A sample of a held holder (keel#413:
+  every commit waits for an ACK, also with no replica) proves the same.
+  The reseed also waits until the holder says `read_only` is off
+  (keel#415): a claim whose promotion was refused stays read only and
+  can replicate from this node, and a copy of it is a copy of this
+  node's own replica. Until then nothing is changed and the follow
+  fails with that reason; the next turn asks again.
 - **The SQL thread stops right after the rejoin** (keel#387): a primary
   that crashed with an older keel (`sync_binlog = 0`) can hold rows that
   its binary log lost. The first event of the holder that adds such a
