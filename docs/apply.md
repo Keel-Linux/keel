@@ -187,7 +187,18 @@ it.
 | A line for the target address naming the host | The line is replaced where it stood, so the entry keeps its position in the file |
 | A line that names the host, and nothing else, without a fully qualified name, at any address: the `127.0.1.1 forum2` that `09hostname` leaves | Replaced where it stood, and dropped where the entry went elsewhere, because a name is resolved from the first line that carries it: kept, the short line would answer first and `hostname -f` would still answer `forum2` although the file holds `forum2.keellinux.org` |
 | A line that names the host beside another name (`127.0.0.1 localhost forum2`) | Kept: rewriting a line that belongs to another name is not this phase's business. The entry is written all the same, and the plan says in one line that the kept line answers first and has to be edited by hand |
+| A Proxmox VE block (`# --- BEGIN PVE ---` to `# --- END PVE ---`) | Its lines are kept as they are, and the entry goes before the block when it would otherwise land in it or after it. A line of the block that carries the name does not settle the field (keel#362) |
 | No such line | The entry is appended |
+
+Proxmox VE writes its block of `/etc/hosts` again at each start of a
+container: it replaces the lines between its markers and keeps every other
+line. With no DNS domain on the container (`pct set ID --searchdomain`),
+the block holds `127.0.1.1 forum2` with no domain. An entry written into
+the block is gone after the next start, and `keel diff` then exits 13
+(keel#362). An entry before the block answers first and is kept, and
+Proxmox keeps the rest of the file. `/etc/.pve-ignore.hosts` is not
+written: it takes the whole file from Proxmox, which is more than the
+entry needs.
 
 The address is the static IPv6 address the spec declares for an interface
 when it declares one, which is the Debian convention for a machine with a

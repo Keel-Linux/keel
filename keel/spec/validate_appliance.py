@@ -26,9 +26,16 @@ NAME_RULE = "[a-z][a-z0-9-]*, at most 32 characters"
 ASK = "ask"
 SECTION_KEYS = {"appliance": ("name",), "installation": ("mode",)}
 # optional keys of a section, checked by their own rule
-OPTIONAL_KEYS = {"appliance": ("vip",)}
+OPTIONAL_KEYS = {"appliance": ("vip",), "installation": ("role",)}
 ETCD = "etcd"
 ETCD_MODE = "cloud_advanced"
+# installation.role (decision 0045, section 11; 0101, point 3): the
+# witness, an etcd voter that also observes the pairs, and the observer,
+# no etcd member, that reads and writes etcd as a client of the voters.
+# A node with no role is a data node, or a witness of before the role
+WITNESS = "witness"
+OBSERVER = "observer"
+ROLES = (WITNESS, OBSERVER)
 
 
 @dataclass(frozen=True)
@@ -87,7 +94,43 @@ def validate_appliance(doc: dict,
     for name, state in (overlays or {}).items():
         errors += _state(name, state)
     errors += _etcd_mode(doc, overlays or {})
+    errors += _role(doc, overlays or {})
     return errors + validate_vip(doc, paired_vips)
+
+
+def declared_role(doc: dict) -> str | None:
+    """installation.role, or None"""
+    installation = doc.get("installation")
+    role = installation.get("role") if isinstance(installation,
+                                                  dict) else None
+    return role if role in ROLES else None
+
+
+def _role(doc: dict, overlays: dict) -> list[str]:
+    installation = doc.get("installation")
+    if not isinstance(installation, dict) or "role" not in installation:
+        return []
+    role = installation["role"]
+    if role not in ROLES:
+        return [f"installation.role: must be witness or observer ({role})"]
+    mode = installation.get("mode")
+    if mode != ETCD_MODE:
+        return ["installation.role: the witness and the observers are of"
+                f" {ETCD_MODE} installations only, and installation.mode is"
+                f" {mode or 'not declared'}"]
+    errors = []
+    appliance = doc.get("appliance")
+    if isinstance(appliance, dict) and appliance.get("vip"):
+        errors.append("installation.role: a member of a pair (appliance.vip)"
+                      " is never the witness nor an observer")
+    state = overlays.get(ETCD)
+    if role == WITNESS and state != "enabled":
+        errors.append("installation.role: witness is an etcd voter:"
+                      " overlays.etcd must be enabled")
+    if role == OBSERVER and state == "enabled":
+        errors.append("installation.role: observer is no etcd member:"
+                      " overlays.etcd must be disabled")
+    return errors
 
 
 def _etcd_mode(doc: dict, overlays: dict) -> list[str]:
@@ -189,8 +232,20 @@ def against_manifests(doc: dict, facts: ManifestFacts | None) -> list[str]:
     if facts.problems:
         return [f"appliance.name: {problem}" for problem in facts.problems]
     return (_overlays(doc, facts)
+            + _role_allowed(doc, facts)
             + _generate(doc.get("secrets"), facts)
             + _options(doc.get("app"), facts))
+
+
+def _role_allowed(doc: dict, facts: ManifestFacts) -> list[str]:
+    """The witness and the observers are Keel Core (decisions 0057,
+    0076): the manifest's `witness: true`"""
+    role = declared_role(doc)
+    if role is None or facts.witness:
+        return []
+    return [f"installation.role: {role} needs an appliance whose manifest"
+            f" says witness: true (Keel Core), and {facts.appliance} does"
+            " not"]
 
 
 def _overlays(doc: dict, facts: ManifestFacts) -> list[str]:
