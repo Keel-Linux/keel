@@ -1,0 +1,242 @@
+# Copyright (c) 2026 KeelLinux maintainers
+"""Patroni's configuration, rendered from the spec; pure (decision 0101)
+
+keel declares, Patroni elects (0101, point 2). This module turns the
+`database.server.replication.patroni` mapping of the spec into the YAML
+file of `patroni@<scope>.service` (Debian's unit reads
+/etc/patroni/<scope>.yml). The values that are not in the spec come from
+0101 and from its real tests:
+
+- **the commit rule, two centres** (point 3, amended 2026-12-07):
+  `synchronous_mode: true`, `synchronous_node_count` 2, not strict.
+  While both other copies are up, each commit waits for both, so every
+  acknowledged write is on all 3 copies. When copies are out, Patroni
+  waits for the ones that are left, and with none left the leader
+  commits alone. So the loss of a whole centre moves with no wait: the
+  survivor holds the leader key with the etcd majority (the tie-breaker
+  agrees) and commits with what is left, and keel alerts. An old primary
+  without the leader key demotes, so two primaries cannot write. The
+  named limit: a second failure of the survivor before the other copies
+  return loses the writes it acknowledged alone;
+- **the commit rule, three centres** (point 4): `synchronous_mode:
+  quorum`, strict, `synchronous_node_count` 1: `ANY 1 (the other two)`.
+  A centre loss leaves 2 copies, so no copy needs to commit alone;
+- **the order of the candidates**: the tag `failover_priority` is 2 on
+  the copies of the primary centre and 1 on the others, so a copy in the
+  primary centre takes the role when the positions are equal;
+- **the lease**: a TTL of 20 s, a loop of 2 s, and 9 s for a retry of
+  etcd, the values of the real test of 0101;
+- **the WAL segment**: `initdb --wal-segsize=1`. A replica that follows a
+  new primary asks for the stream from the start of its current segment,
+  once per timeline, and the first commit after a move waits for it. With
+  16 MB segments this took up to 389 s at the netem profile of 0101; with
+  1 MB segments it is at most 2 MB (handbook evidence of 2026-12-07);
+- **etcd**: Patroni speaks to etcd's JSON gateway only. keel's members
+  serve the gateway on a listener of its own (keel.mesh.etcdconf), which
+  refuses a client certificate with a common name, so Patroni presents a
+  client certificate without one and authenticates as the etcd user
+  `keel-patroni-<scope>` with a password; that user's role holds only
+  the keys of its cluster, under NAMESPACE. `use_proxies` keeps Patroni
+  on the gateway listeners: etcd's member list names the gRPC ports;
+- **pg_hba**: the replication user from each copy and from ::1. The
+  line from ::1 is required: without it Patroni cannot read the timeline
+  of a replica and does not elect (the real test of 0101);
+- **the watchdog**: on a VM Patroni arms /dev/watchdog (softdog) in
+  mode `automatic`: a copy whose watchdog cannot be armed still leads,
+  and Patroni logs it. `required` is not used until a real test on a VM
+  shows the device works. In a container it stays off, because the
+  kernel is the host's and a softdog there resets the whole host (0101,
+  "Form A").
+"""
+
+import ipaddress
+
+import yaml
+
+SCOPE_DIR = "etc/patroni"
+NAMESPACE = "/keel-patroni/"
+GATEWAY_PORT = 2378
+REST_PORT = 8008
+PG_PORT = 5432
+PG_VERSION = "17"
+BIN_DIR = f"/usr/lib/postgresql/{PG_VERSION}/bin"
+ETCD_CA = "/etc/etcd/keel/ca.crt"
+CLIENT_DIR = "etc/keel/patroni"
+# run by Patroni as postgres: it only writes the new role to ROLE_DIR;
+# keel-patroni-role.path then runs keel database patroni-role as root
+CALLBACK = "/usr/lib/keel/patroni-callback"
+ROLE_DIR = "run/keel/patroni"
+REPLICATION_USER = "replicator"
+REWIND_USER = "rewind"
+TTL = 20
+LOOP_WAIT = 2
+RETRY_TIMEOUT = 9
+WAL_SEGSIZE_MB = 1
+PRIMARY_PRIORITY = 2
+OTHER_PRIORITY = 1
+
+
+def config_path(scope: str) -> str:
+    return f"{SCOPE_DIR}/{scope}.yml"
+
+
+def client_cert(scope: str) -> str:
+    return f"/{CLIENT_DIR}/{scope}.crt"
+
+
+def client_key(scope: str) -> str:
+    return f"/{CLIENT_DIR}/{scope}.key"
+
+
+def etcd_user(scope: str) -> str:
+    return f"keel-patroni-{scope}"
+
+
+def data_dir(scope: str) -> str:
+    return f"/var/lib/postgresql/{PG_VERSION}/{scope}"
+
+
+def centres(patroni: dict) -> dict[str, list[str]]:
+    """The names of the copies of each centre, in the spec's order"""
+    found: dict[str, list[str]] = {}
+    for one in patroni["copies"]:
+        found.setdefault(str(one["centre"]), []).append(str(one["name"]))
+    return found
+
+
+def sync_count(patroni: dict) -> int:
+    """2 with two centres (wait for the other centre), else 1 (0101)"""
+    return 2 if len(centres(patroni)) == 2 else 1
+
+
+def sync_mode(patroni: dict) -> dict:
+    """Two centres: wait for every copy that is up, never stop writes
+    (0101, point 3 as amended). Three centres: a strict quorum"""
+    if len(centres(patroni)) == 2:
+        return {"synchronous_mode": True, "synchronous_mode_strict": False}
+    return {"synchronous_mode": "quorum", "synchronous_mode_strict": True}
+
+
+def priority(patroni: dict, name: str) -> int:
+    own = next(one for one in patroni["copies"] if str(one["name"]) == name)
+    return (PRIMARY_PRIORITY
+            if str(own["centre"]) == str(patroni["primary_centre"])
+            else OTHER_PRIORITY)
+
+
+def own_copy(patroni: dict) -> dict:
+    return next(one for one in patroni["copies"]
+                if str(one["name"]) == str(patroni["name"]))
+
+
+def other_centre_names(patroni: dict) -> list[str]:
+    """The copies outside the primary centre: the ones each commit
+    waits for in two-centre mode"""
+    return [str(one["name"]) for one in patroni["copies"]
+            if str(one["centre"]) != str(patroni["primary_centre"])]
+
+
+def _host(address: str, port: int) -> str:
+    return f"[{address}]:{port}"
+
+
+def pg_hba(patroni: dict) -> list[str]:
+    lines = ["local all postgres peer",
+             "local replication postgres peer",
+             f"host replication {REPLICATION_USER} ::1/128 scram-sha-256"]
+    for one in patroni["copies"]:
+        address = str(one["address"])
+        lines.append(f"host replication {REPLICATION_USER} {address}/128"
+                     " scram-sha-256")
+        lines.append(f"host postgres {REWIND_USER} {address}/128"
+                     " scram-sha-256")
+    for origin in patroni.get("clients") or []:
+        network = ipaddress.ip_network(str(origin), strict=False)
+        lines.append(f"host all all {network} scram-sha-256")
+    return lines
+
+
+def render(patroni: dict, replication_password: str, etcd_password: str,
+           container: bool, listen: list[str]) -> str:
+    """The text of /etc/patroni/<scope>.yml for this node's copy"""
+    scope, name = str(patroni["scope"]), str(patroni["name"])
+    address = str(own_copy(patroni)["address"])
+    # the VIP too, bound before it is carried (net.ipv6.ip_nonlocal_bind,
+    # keel.system.dbpatroni): without it the leader refused every
+    # connection to the VIP in the real test
+    vip = [str(patroni["vip"])] if patroni.get("vip") else []
+    addresses = list(dict.fromkeys([*(str(one) for one in listen), "::1",
+                                    *vip]))
+    doc = {
+        "scope": scope,
+        "namespace": NAMESPACE,
+        "name": name,
+        "restapi": {
+            "listen": _host(address, REST_PORT),
+            "connect_address": _host(address, REST_PORT),
+        },
+        "etcd3": {
+            "hosts": [_host(str(one), GATEWAY_PORT)
+                      for one in patroni["etcd"]["hosts"]],
+            "protocol": "https",
+            # the hosts are the gateway listeners: without this Patroni
+            # asks etcd for its members and then uses their client URLs,
+            # which speak gRPC only (BadStatusLine in the real test)
+            "use_proxies": True,
+            "cacert": ETCD_CA,
+            "cert": client_cert(scope),
+            "key": client_key(scope),
+            "username": etcd_user(scope),
+            "password": etcd_password,
+        },
+        "bootstrap": {
+            "dcs": {
+                "ttl": TTL,
+                "loop_wait": LOOP_WAIT,
+                "retry_timeout": RETRY_TIMEOUT,
+                **sync_mode(patroni),
+                "synchronous_node_count": sync_count(patroni),
+                "check_timeline": True,
+                "postgresql": {
+                    "use_pg_rewind": True,
+                    "use_slots": True,
+                    "parameters": {
+                        "wal_log_hints": "on",
+                        "wal_keep_size": "1GB",
+                        "wal_receiver_timeout": "15s",
+                        "wal_sender_timeout": "15s",
+                        "max_wal_senders": 10,
+                        "max_replication_slots": 10,
+                    },
+                },
+            },
+            # each value a string: Patroni refuses `wal-segsize: 1`
+            "initdb": ["data-checksums", {"encoding": "UTF8"},
+                       {"wal-segsize": str(WAL_SEGSIZE_MB)}],
+        },
+        "postgresql": {
+            "listen": f"{','.join(addresses)}:{PG_PORT}",
+            "connect_address": _host(address, PG_PORT),
+            "data_dir": data_dir(scope),
+            "bin_dir": BIN_DIR,
+            "use_unix_socket": True,
+            "use_unix_socket_repl": False,
+            "pgpass": f"/var/lib/postgresql/.pgpass_{scope}",
+            "authentication": {
+                "superuser": {"username": "postgres"},
+                "replication": {"username": REPLICATION_USER,
+                                "password": replication_password},
+                "rewind": {"username": REWIND_USER,
+                           "password": replication_password},
+            },
+            "pg_hba": pg_hba(patroni),
+            "callbacks": {"on_role_change": CALLBACK},
+        },
+        "tags": {"failover_priority": priority(patroni, name)},
+        "watchdog": ({"mode": "off"} if container else
+                     {"mode": "automatic", "device": "/dev/watchdog",
+                      "safety_margin": 5}),
+    }
+    return ("# Written by keel from the spec (handbook decision 0101);"
+            " keel apply rewrites it.\n"
+            + yaml.safe_dump(doc, default_flow_style=False, sort_keys=False))

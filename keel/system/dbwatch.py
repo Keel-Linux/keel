@@ -166,6 +166,9 @@ def watch(root: str, spec: str, out: Callable[[str], None],
     except (NodeError, ValueError) as e:
         err(f"database watch: {e}")
         return exits.APPLY_FAILED
+    from keel.system import dbpatroni
+    if dbpatroni.patroni_spec(doc) is not None:
+        return _patroni(root, doc, out, err)
     pair = dbpair.observe_pair(root, doc)
     if pair is None:
         out("database watch: this node declares no appliance.vip; nothing"
@@ -566,6 +569,20 @@ def certificate(root: str, doc: dict, spec: str, pair: dbpair.PairState,
                 " (a running PostgreSQL keeps its SSL files until the"
                 " next restart)")
     return True
+
+
+def _patroni(root: str, doc: dict, out: Callable[[str], None],
+             err: Callable[[str], None]) -> int:
+    """A Patroni copy (0101): its role and VIP, the fallback alert"""
+    from keel.monitor import alerting
+    from keel.network import live
+    from keel.system import patronirole
+    code = patronirole.watch(
+        root, doc, out,
+        lambda title, text: alerting.alert(root, err, title, text,
+                                           patronirole.CHECK),
+        live.run, live.output)
+    return exits.APPLY_FAILED if code else exits.OK
 
 
 def _read_state(root: str) -> dict:
