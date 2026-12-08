@@ -230,8 +230,23 @@ class TestAMariadbPairOnAPoorNetwork(unittest.TestCase):
         print(f"k270 first write {found['k270_writes']},"
               f" status variable {found['k270_status_variable']}",
               file=sys.stderr)
-        # a write that ended in OK, or one the fence ended: none waits for
-        # the semi-synchronous timeout
+        # keel#413: with no replica, a held commit gets no OK; the watch
+        # lets the holder commit alone after the fallback's wait
+        held = found["k270_held_write"]
+        self.assertNotEqual(held.get("code"), 0, {
+            key: found.get(key) for key in (
+                "k270_held_write", "k270_semi_before", "k270_semi_held")})
+        # held, or fenced: a cut of etcd's leader puts the holder in
+        # doubt, and the fence makes it read only (keel#195), where a
+        # write gets an error, never an OK
+        semi = (found["k270_semi_held"] or {}).get("semi") or {}
+        fenced = "ERROR 1290" in str(held.get("err"))
+        self.assertTrue(semi.get("held") or fenced, found["k270_semi_held"])
+        after = (found["k270_semi_after"] or {}).get("semi") or {}
+        self.assertFalse(after.get("held"), {
+            key: found.get(key) for key in (
+                "k270_semi_after", "k270_fallback_watch")})
+        # after the fallback a write ends in OK, or the fence ends it
         self.assertLess(found["k270_writes"][0]["took_s"], 30,
                         found["k270_writes"])
         self.assertIsNotNone(found["k270_no_clients_s"])

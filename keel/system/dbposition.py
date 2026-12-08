@@ -67,7 +67,8 @@ SAMPLE_SQL = (
     " WHERE VARIABLE_NAME = 'RPL_SEMI_SYNC_MASTER_CLIENTS'),"
     " (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS"
     " WHERE VARIABLE_NAME = 'RPL_SEMI_SYNC_MASTER_STATUS'),"
-    " @@rpl_semi_sync_master_timeout"
+    " @@rpl_semi_sync_master_timeout,"
+    " @@rpl_semi_sync_master_wait_no_slave"
 )
 SAMPLE_QUESTION = mariadb.QUIET_CLIENT + ("--execute", SAMPLE_SQL)
 # this node's own last sample while it was writable, on its disk: the
@@ -293,7 +294,10 @@ class Publisher:
             return
         position, _, clients, status = columns[:4]
         self.seen.append(position)
-        alone = clients == "0" or status != "ON"
+        # a held holder (keel#413) acknowledges no commit with no
+        # replica: its commits wait, so it is not alone
+        held = len(columns) > 5 and columns[5].strip().upper() in ("1", "ON")
+        alone = status != "ON" or (clients == "0" and not held)
         if self.keep is not None:
             # the semi-synchronous timeout in force: a commit is
             # acknowledged with no ACK only after it (the rejoin's proof)
@@ -316,7 +320,7 @@ class Publisher:
         except (OSError, subprocess.TimeoutExpired):
             return None
         columns = (done.stdout or "").rstrip("\n").split("\t")
-        if done.returncode != 0 or len(columns) not in (4, 5):
+        if done.returncode != 0 or len(columns) not in (4, 5, 6):
             return None
         return columns
 

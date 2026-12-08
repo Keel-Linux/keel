@@ -149,6 +149,18 @@ class TestPublisher(unittest.TestCase):
                 self.turns(sample("0-1-7", clients, status))
                 self.assertTrue(self.last().alone)
 
+    def test_a_held_primary_with_no_replica_is_not_alone(self):
+        """keel#413: with the commits held, a primary with no replica
+        acknowledges nothing: its commits wait, so a failover loses no
+        acknowledged write and need not wait for the operator"""
+        held = "0-1-7\t0\t0\tON\t4294967295\t1\n"
+        self.turns(*[held] * (dbposition.DELAY + 1))
+        self.assertFalse(self.last().alone)
+        not_held = "0-1-7\t0\t0\tON\t30000\t0\n"
+        self.setUp()
+        self.turns(not_held)
+        self.assertTrue(self.last().alone)
+
     def test_a_read_only_server_publishes_nothing(self):
         """A lagging holder that follow keeps read only must not write
         its own low position over the record that refused it"""
