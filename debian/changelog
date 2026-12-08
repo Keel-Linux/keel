@@ -1,3 +1,23 @@
+keel (0.23.153) unstable; urgency=medium
+
+  * keel#378: the check address of a pair (keel vip serve-check) no
+    longer answers 503 on a healthy primary under load. A new psql for
+    each round took a median of 1.2 s under stress-ng on the BR1 test VM,
+    past the 1 s limit, and each pass of the limit was a refusal: 503 for
+    up to 27 s at a time. Now one database client stays open and gets one
+    query and a marker of the round per round (keel.system.dbsession); a
+    client with no answer within 0.8 s is killed and that round is no
+    refusal: the last pass stays with its own time and still ends at
+    3 s. A stopped, refusing or read-only database is a refusal at once.
+    The spec and the own WireGuard key are read again only when their
+    file changed, and the VIP is read from /proc/net/if_inet6, so a round
+    starts no process. The role file, the VIP on wg0 and the doubt mark
+    are read again at each request. A round longer than 1 s is followed
+    at once; the first request after a start waits for the first round;
+    each change of verdict is one journal line with its reason.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 15:00:00 +0000
+
 keel (0.23.152) unstable; urgency=medium
 
   * keel#287: keel vip promote (and keel database promote) on a MariaDB

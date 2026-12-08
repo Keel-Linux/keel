@@ -683,12 +683,34 @@ The node must also hold the token of the pair. Otherwise the answer is
 `keel-primary-check.socket` listens on `/run/keel/primary-check.sock`.
 nginx of keel-web passes the request there before Anubis. At the first
 request, the socket starts `keel vip serve-check`. It examines the five
-conditions once each second, each command with a limit of 1 s, and keeps
-the last result. A request gets 200 only while the last result passed
-and is less than 3 s old. Thus a failure of keel gives a refusal, never
+conditions once each second (a round longer than that is followed at
+once), and keeps the last result. A request gets 200 only while the last
+result passed and is less than 3 s old, and while the files of conditions
+1 to 3 still say so: they are read again at each request, with no
+process started, so a pass never outlives a drop of the VIP, a role file
+that changed, or the doubt. Thus a failure of keel gives a refusal, never
 two nodes with 200: a stopped responder gives nginx no answer (nginx
 then answers 503), a hung examination leaves a result that becomes too
-old, and an examination that fails is a refusal. keel writes no marker
+old, and an examination that fails is a refusal.
+
+The database is asked through one client that stays open for the life
+of the responder (keel#378): each round sends `SELECT
+pg_is_in_recovery();` (MariaDB: `SELECT @@global.read_only;`) and a
+marker of the round, and reads the answer before that marker. Under
+load, a new `psql` for each round took a median of 1.2 s and more than
+2.5 s in 1 round of 4, and a healthy primary answered 503 for up to 27 s
+at a time. On an open client a question takes milliseconds. Its limit is
+0.8 s (a new client has 2.5 s), so a round with no answer and the next
+round land within 3 s. A client that gives no answer in time is killed,
+and that round is no refusal: the last pass stays, with its own time,
+and ends at 3 s as before. A client that ended is started again in the
+same round; a database that refuses the connection, is stopped, or is
+read only is a refusal at once. The spec and the node's own key are read
+again only when their file changed, and the VIP is read from
+`/proc/net/if_inet6`, so a round starts no process. The first request
+after a start waits up to 1.5 s for the first round. The responder writes
+one journal line each time its verdict changes, with the reason and the
+time of the round. keel writes no marker
 file for this, because a marker stays when keel stops.
 
 **The token** is a random value of the pair, in
