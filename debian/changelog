@@ -1,4 +1,4 @@
-keel (0.23.157) unstable; urgency=medium
+keel (0.23.156) unstable; urgency=medium
 
   * The comment of keel#386: under a load of 40 to 74, the old holder
     of a MariaDB pair knew the other member's claim 16 s after it
@@ -12,6 +12,27 @@ keel (0.23.157) unstable; urgency=medium
     is read only already is not touched.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 15:00:00 +0000
+
+keel (0.23.155) unstable; urgency=medium
+
+  * keel#362: the system phase of apply writes the instance.fqdn entry of
+    /etc/hosts before the block of Proxmox VE (# --- BEGIN PVE --- to
+    # --- END PVE ---), not into it. Proxmox writes its block again at
+    each start of a container, so with no DNS domain on the container the
+    entry was gone after a reboot and keel diff exited 13. A line of the
+    block that carries the name no longer settles the field, so an entry
+    that an older keel wrote into the block moves out at the next apply.
+    The lines of the block are never rewritten, and no
+    /etc/.pve-ignore.hosts is written.
+  * keel#362, on an existing container: the first keel spec apply --system
+    after the upgrade reports one change for instance.fqdn when the entry
+    is only in the block (a container with a DNS domain, or an entry an
+    older keel wrote there). It writes the entry before the block; the
+    next run reports it unchanged. Tested on the BR1 and BR2 test VMs: two
+    pct reboot with no DNS domain, keel diff exit 0 and hostname -f the
+    fully qualified name after each.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
 
 keel (0.23.154) unstable; urgency=medium
 
