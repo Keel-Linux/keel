@@ -987,6 +987,31 @@ class TestTheReplica(FollowTestCase):
         self.assertEqual(promote.call_args.kwargs["before_writes"],
                          mariadb.HOLDER_DURABLE)
 
+    def test_an_old_holder_s_held_commits_are_woken_as_a_replica(self):
+        """keel#413, the real F8 run on 0.23.161: the old holder's held
+        INSERT waited for an ACK 498 s after it became a replica, its
+        client gone, and the reseed's DROP DATABASE waited 458 s for its
+        metadata lock. A timeout set again does not wake a commit that
+        already waits: semi-synchronous replication is turned off and on,
+        after read_only and the kill of the clients"""
+        self.pair_nodes()
+        server = Server(replicating_from=address(0), read_only="ON")
+        server.held = "1"
+        found = self.follow(1, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertTrue(any(mariadb.SEMI_SYNC_FALLBACK in one
+                            for one in server.sent), server.sent)
+        self.assertEqual(server.held, "0")
+        self.assertIn("keel#413", "\n".join(found.lines))
+
+    def test_a_replica_that_holds_nothing_is_not_toggled(self):
+        self.pair_nodes()
+        server = Server(replicating_from=address(0), read_only="ON")
+        found = self.follow(1, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertFalse(any("rpl_semi_sync_master_enabled = OFF" in one
+                             for one in server.sent), server.sent)
+
     def test_the_replica_does_not_sync_its_binary_log_each_apply(self):
         """keel#387: the replica's apply with sync_binlog 1 lagged 401 s"""
         self.pair_nodes()

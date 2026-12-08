@@ -229,7 +229,11 @@ or one that does not acknowledge), it sets the drop-in's values again
 and turns `rpl_semi_sync_master_enabled` off and on. A commit that
 already waits keeps the timeout it began with, and the binary log orders
 later commits behind it, so the new values alone release nothing; the
-turn off wakes the waiting commits. Then the fallback alert goes out. It does this
+turn off wakes the waiting commits. Then the fallback alert goes out. A node that stops being the holder does the
+same in its first follow as a replica (keel#413), after read_only and the
+kill of the clients: else a commit it held waits on, and a reseed's
+`DROP DATABASE` waits behind it for its metadata lock (498 s in a real
+freeze run). It does this
 only while the node carries the VIP on the overlay and its lease has no
 doubt (keel#195). A thawed or cut off holder has neither: the kernel
 took the VIP off the overlay when its lifetime ended. A wait that began

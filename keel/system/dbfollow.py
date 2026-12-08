@@ -716,6 +716,9 @@ def _read_only(root: str, state: DatabaseState, found: Followed,
     if problem:
         found.fail(problem)
         return False
+    # before REPLICA_DURABLE, which puts wait_no_slave OFF: the hold is
+    # still seen
+    _wake_held(found, runner)
     # keel#387: a replica's apply does not sync its binary log at each
     # transaction (keel.system.dbmariadb.REPLICA_DURABLE)
     problem = _send(runner, mariadb.REPLICA_DURABLE)
@@ -723,6 +726,29 @@ def _read_only(root: str, state: DatabaseState, found: Followed,
         found.say(f"sync_binlog 0 could not be set on the replica:"
                   f" {problem}; its apply is slower")
     return True
+
+
+def _wake_held(found: Followed, runner) -> None:
+    """keel#413: the commits an old holder held wait for an ACK that
+    never comes (the real F8 run: 498 s, its client gone), and a reseed's
+    DROP DATABASE waits behind them for its metadata lock. A timeout set
+    again does not wake a commit that already waits; semi-synchronous
+    replication turned off and on does. read_only is on and the clients
+    were killed before, so no client gets an OK: what such a commit adds
+    is this node's own errant tail, kept in the dump of the rejoin"""
+    semi = dbsemisync.read(runner)
+    if semi is None or not (semi.held or semi.waiting):
+        return
+    dbreadonly.kill_clients(runner)
+    problem = dbsemisync.send(mariadb.SEMI_SYNC_FALLBACK, runner)
+    if problem:
+        found.say(f"the commits this node held as the holder could not be"
+                  f" woken: {problem}; the next follow tries again"
+                  " (keel#413)")
+        return
+    found.say("the commits this node held as the holder were woken:"
+              " semi-synchronous replication turned off and on, read only"
+              " and with the clients ended (keel#413)")
 
 
 def _primary(root: str, state: DatabaseState, found: Followed,

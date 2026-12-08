@@ -24,6 +24,13 @@ keel (0.23.161) unstable; urgency=medium
     is off. A claim whose promotion was refused stays read only and can
     replicate from this node, so a copy of it was a copy of this node's
     own replica.
+  * keel#413: a node that stops being the holder wakes the commits it
+    held. In the real freeze run on 0.23.161 the old holder's held INSERT
+    waited 498 s for an ACK, its client gone, and the reseed's DROP
+    DATABASE waited behind it for its metadata lock. The follow of a
+    replica now turns semi-synchronous replication off and on when the
+    server is held or has a commit that waits, after read_only and the
+    kill of the clients, so no client gets an OK.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Tue, 08 Dec 2026 12:00:00 +0000
 
