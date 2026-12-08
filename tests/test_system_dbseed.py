@@ -144,10 +144,12 @@ class Runner:
             return "local-grants"
         if "Seed post" in stdin:
             return "load"
-        if "sql_log_bin" in stdin:
-            return "copy"
         if "CHANGE MASTER" in stdin:
             return "start"
+        if "STOP SLAVE" in stdin:
+            return "stop"
+        if "sql_log_bin" in stdin:
+            return "copy"
         return "stop"
 
     def named(self, key: str) -> list[dict]:
@@ -262,6 +264,20 @@ class TestTheCopy(SeedTestCase):
         self.assertIn("STOP SLAVE", stop)
         self.assertIn("RESET SLAVE ALL", stop)
         self.assertIn("DROP DATABASE IF EXISTS `wordpress`", stop)
+
+    def test_the_drop_never_enters_the_binary_log(self):
+        """keel#415: the drop ran with sql_log_bin on. A node that
+        replicated from this one at that moment (a claim the promotion
+        refused, keel#287) applied DROP DATABASE from this node's binary
+        log, and this node then loaded a dump of it that lacked the
+        databases: both lost them"""
+        runner = Runner()
+        self.seed(runner)
+        stop = runner.named("stop")[0]["stdin"]
+        self.assertTrue(stop.startswith("SET SESSION sql_log_bin = 0;"),
+                        stop)
+        self.assertLess(stop.index("sql_log_bin = 0"),
+                        stop.index("DROP DATABASE"))
 
     def test_nothing_is_dropped_when_nothing_was_held(self):
         runner = Runner()
