@@ -506,6 +506,12 @@ def credentials(root: str, at: str) -> dict:
                 root, etcdstate.CRL) or ""))}
 
 
+# how long a probe of a permission waits for etcd's answer (keel#352: a
+# txn of the probe had no answer within the controller's 2.5 s on a
+# loaded runner, run 1350)
+PROBE_TIMEOUT = 15
+
+
 def attempt(call) -> str:
     try:
         found = call()
@@ -520,6 +526,10 @@ def rbac(here: vipnode.Here, writes: bool = True) -> dict:
     comparison fails (permission is checked before it is evaluated, so
     a member that may write is let through, and nothing is written)"""
     client = vipetcd.local(here)
+    # the controller's CALL_TIMEOUT is for its own turns; a probe of a
+    # permission waits longer, so that a loaded runner gives an answer
+    # of etcd and not "no answer within 2.5 s" (keel#352)
+    client.timeout = PROBE_TIMEOUT
     mesh = here.mesh_id()
     epoch = vipetcd.key_of(mesh, VIP, vipetcd.EPOCH)
     holder = vipetcd.key_of(mesh, VIP, vipetcd.HOLDER)
