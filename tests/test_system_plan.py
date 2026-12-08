@@ -228,6 +228,69 @@ class TestPlanHosts(unittest.TestCase):
                                 hosts=ABSENT)[0])
         self.assertEqual(action.content, "127.0.1.1 blog.example.org blog\n")
 
+    # Proxmox VE writes its own block of /etc/hosts at each start of a
+    # container (PVE::LXC::Setup::Base, ct_modify_file): it replaces the
+    # lines between its markers and keeps every other line (keel#362).
+    PVE = (
+        "127.0.0.1 localhost\n::1 localhost ip6-localhost\n"
+        "# --- BEGIN PVE ---\n127.0.1.1 blog\n# --- END PVE ---\n"
+    )
+
+    def test_the_entry_goes_before_the_proxmox_block_not_into_it(self):
+        """keel#362: an entry inside the block is gone after a restart"""
+        action = only(self.plan(hosts=File("/x/etc/hosts", self.PVE))[0])
+        self.assertEqual(action.content,
+                         "127.0.0.1 localhost\n::1 localhost ip6-localhost\n"
+                         "127.0.1.1 blog.example.org blog\n"
+                         "# --- BEGIN PVE ---\n127.0.1.1 blog\n"
+                         "# --- END PVE ---\n")
+
+    def test_the_block_proxmox_writes_again_leaves_the_entry_settled(self):
+        """The file a restart gives: the block again, the entry kept"""
+        first = only(self.plan(hosts=File("/x/etc/hosts", self.PVE))[0])
+        restarted = File("/x/etc/hosts", first.content)
+        step = self.plan(hosts=restarted)[0]
+        self.assertEqual(only(step).describe(),
+                         "unchanged (/etc/hosts maps blog to"
+                         " blog.example.org)")
+        self.assertEqual(step.changes, 0)
+
+    def test_an_entry_an_older_keel_wrote_into_the_block_moves_out(self):
+        """It answers now, and Proxmox replaces it at the next start"""
+        hosts = File("/x/etc/hosts",
+                     "127.0.0.1 localhost\n# --- BEGIN PVE ---\n"
+                     "127.0.1.1 blog.example.org blog\n# --- END PVE ---\n")
+        action = only(self.plan(hosts=hosts)[0])
+        self.assertEqual(action.content,
+                         "127.0.0.1 localhost\n"
+                         "127.0.1.1 blog.example.org blog\n"
+                         "# --- BEGIN PVE ---\n"
+                         "127.0.1.1 blog.example.org blog\n"
+                         "# --- END PVE ---\n")
+
+    def test_a_short_line_after_the_block_is_replaced_before_the_block(self):
+        hosts = File("/x/etc/hosts",
+                     "# --- BEGIN PVE ---\n192.0.2.7 blog\n# --- END PVE ---\n"
+                     "127.0.1.1 blog\n")
+        action = only(self.plan(hosts=hosts)[0])
+        self.assertEqual(action.content,
+                         "127.0.1.1 blog.example.org blog\n"
+                         "# --- BEGIN PVE ---\n192.0.2.7 blog\n"
+                         "# --- END PVE ---\n")
+
+    def test_the_lines_of_the_block_are_not_named_as_kept(self):
+        """They answer after the entry, so they do not shadow it"""
+        step = self.plan(network=self.STATIC,
+                         hosts=File("/x/etc/hosts", self.PVE))[0]
+        self.assertEqual(len(step.actions), 1)
+
+    def test_a_block_with_no_end_is_not_a_block(self):
+        hosts = File("/x/etc/hosts", "# --- BEGIN PVE ---\n127.0.1.1 blog\n")
+        action = only(self.plan(hosts=hosts)[0])
+        self.assertEqual(action.content,
+                         "# --- BEGIN PVE ---\n"
+                         "127.0.1.1 blog.example.org blog\n")
+
     def test_an_unreadable_hosts_file_cannot_be_planned(self):
         denied = File("/x/etc/hosts", problem=PERMISSION_DENIED)
         self.assertEqual(

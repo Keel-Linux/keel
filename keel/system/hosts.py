@@ -18,9 +18,20 @@ machine with a permanent address; otherwise 127.0.1.1, because an
 address a router hands out is a lease and must never be frozen into a
 file. Either way the entry is for local resolution: what the appliance
 is reachable at is its global address, not this line.
+
+Proxmox VE writes its own block of /etc/hosts at each start of a
+container, between `# --- BEGIN PVE ---` and `# --- END PVE ---`
+(PVE::LXC::Setup::Base): it replaces those lines and keeps every other
+line. With no DNS domain on the container the block holds
+`127.0.1.1 NAME` and no fully qualified name (keel#362). The block is
+Proxmox's: the entry is never written into it but before it, so it
+answers first and outlives each start, and Proxmox keeps the rest of the
+file. `/etc/.pve-ignore.hosts` would take the whole file from Proxmox,
+which is more than the entry needs.
 """
 
 import ipaddress
+import re
 
 from keel.inspect.hostname import fqdn_in_hosts
 from keel.inspect.tree import File
@@ -32,6 +43,9 @@ HOSTS = "etc/hosts"
 HOSTS_MODE = 0o644
 LOOPBACK = "127.0.1.1"
 FIELD = "instance.fqdn"
+# The markers Proxmox VE looks for (ct_modify_file)
+PVE_BEGIN = re.compile(r"^#\s*---\s*BEGIN\s*PVE\s*")
+PVE_END = re.compile(r"^#\s*---\s*END\s*PVE\s*", re.IGNORECASE)
 
 
 def plan_hosts(
@@ -103,7 +117,8 @@ def _settled(
     has that line to drop, so the field is converged and not settled.
     """
     found = fqdn_in_hosts(name, hosts)
-    if found is not None and found.lower() == fqdn.lower():
+    if (found is not None and found.lower() == fqdn.lower()
+            and not _answered_by_pve(hosts, name)):
         return f"/{HOSTS} maps {name} to {found}"
     if wanted == (hosts.text or ""):
         return f"/{HOSTS} already has {address} {fqdn}"
@@ -120,19 +135,56 @@ def with_entry(
     resolves the short name ahead of the fully qualified one, whether or
     not the entry goes at that same address. Every other line, comments
     and blanks included, is kept as it was.
+
+    The lines of a Proxmox block are kept as they are, and the entry goes
+    before the block when it would otherwise land in it or after it.
     """
+    lines = (hosts.text or "").splitlines()
+    pve = pve_lines(lines)
     kept: list[str] = []
-    written = False
-    for line in (hosts.text or "").splitlines():
-        if not _superseded(line, address, names):
+    at: int | None = None
+    for index, line in enumerate(lines):
+        if index in pve and at is None and PVE_BEGIN.match(line):
+            at = len(kept)
+        if index in pve or not _superseded(line, address, names):
             kept.append(line)
             continue
-        if not written:
-            kept.append(entry)
-            written = True
-    if not written:
-        kept.append(entry)
+        if at is None:
+            at = len(kept)
+    kept.insert(len(kept) if at is None else at, entry)
     return "".join(f"{line}\n" for line in kept)
+
+
+def pve_lines(lines: list[str]) -> set[int]:
+    """The indexes of the lines of each Proxmox block, markers included
+
+    A begin marker with no end marker after it is no block: Proxmox then
+    adds a new block of its own and leaves that line alone.
+    """
+    found: set[int] = set()
+    begin: int | None = None
+    for index, line in enumerate(lines):
+        if begin is None and PVE_BEGIN.match(line):
+            begin = index
+        elif begin is not None and PVE_END.match(line):
+            found.update(range(begin, index + 1))
+            begin = None
+    return found
+
+
+def _answered_by_pve(hosts: File, name: str) -> bool:
+    """Whether the first line that names the host is in a Proxmox block
+
+    Such a line holds only until the next start of the container.
+    """
+    lines = (hosts.text or "").splitlines()
+    pve = pve_lines(lines)
+    return next((
+        index in pve for index, line in enumerate(lines)
+        if not line.strip().startswith("#")
+        and any(n == name or n.split(".")[0] == name
+                for n in line.split()[1:])
+    ), False)
 
 
 def _superseded(line: str, address: str, names: set[str]) -> bool:
@@ -162,10 +214,16 @@ def _superseded(line: str, address: str, names: set[str]) -> bool:
 
 
 def _shadowing(hosts: File, address: str, names: set[str]) -> list[str]:
-    """The kept lines that name the host and would answer before the entry"""
+    """The kept lines that name the host and would answer before the entry
+
+    The lines of a Proxmox block come after the entry, so none is named.
+    """
+    lines = (hosts.text or "").splitlines()
+    pve = pve_lines(lines)
     return [
-        line.strip() for line in (hosts.text or "").splitlines()
-        if not _superseded(line, address, names)
+        line.strip() for index, line in enumerate(lines)
+        if index not in pve
+        and not _superseded(line, address, names)
         and _names_the_host_alone(line, names)
     ]
 
