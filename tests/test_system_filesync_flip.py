@@ -77,11 +77,11 @@ class TestTheDirection(FlipCase):
         self.assertEqual(self.role_of_state(), "primary")
         self.assertEqual(self.wrote(filesync.DEVICE_FILE), DEVICE + "\n")
         config = self.wrote(filesync.CONFIG)
-        self.assertIn(f'path="{CONTENT}" type="sendonly"', config)
+        self.assertIn(f'path="{CONTENT}" type="sendreceive"', config)
         self.assertIn("<paused>false</paused>", config)
         for path in (CONTENT, MEDIA):
             folder = api.folders[filesync.folder_id(path)]
-            self.assertEqual(folder["type"], "sendonly")
+            self.assertEqual(folder["type"], "sendreceive")
             self.assertFalse(folder["paused"])
         # a running syncthing keeps running
         self.assertEqual(ran.ran("systemctl", "restart"), [])
@@ -122,7 +122,7 @@ class TestTheDirection(FlipCase):
         self.assertIsNone(found.problem, found.lines)
         self.assertEqual(api.calls, [])
         self.assertEqual(ran.ran("systemctl", "restart"), [])
-        self.assertIn("type=\"sendonly\"", self.wrote(filesync.CONFIG))
+        self.assertIn("type=\"sendreceive\"", self.wrote(filesync.CONFIG))
 
     def test_the_drop_in_change_reloads_and_restarts(self):
         # the paths the unit may write changed: only a restart takes it
@@ -342,7 +342,7 @@ class TestThePeer(FlipCase):
             seen.append(self.wrote(filesync.CONFIG))
 
         found, _, api = self.flip("primary", here=Here(check=check))
-        self.assertIn('type="sendonly"', seen[0])
+        self.assertIn('type="sendreceive"', seen[0])
         self.assertIn("<paused>false</paused>", seen[0])
         self.assertNotIn(PEER, seen[0])
         self.assertIn(PEER, self.wrote(filesync.CONFIG))
@@ -366,7 +366,7 @@ class TestThePeer(FlipCase):
 
     def test_an_unchanged_id_renders_once(self):
         here = Here()
-        self.flip("primary", here=here)
+        self.flip("replica", here=here)
         found, ran, api = self.flip("replica", here=here)
         self.assertEqual(api.methods("PUT"), [api.methods("PUT")[0]])
         self.assertEqual(self.wrote(filesync.PEER_FILE), PEER + "\n")

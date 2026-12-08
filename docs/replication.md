@@ -532,7 +532,7 @@ replicates a path for its mode with `overlays.syncthing: enabled`,
 
 | VIP state on this node | the folders |
 | --- | --- |
-| holds the VIP, newest epoch, not in doubt, the VIP on `wg0` | send |
+| holds the VIP, newest epoch, not in doubt, the VIP on `wg0` | send and receive (keel#383) |
 | its own claim, but in doubt or the VIP not on `wg0` | paused: not proven (keel#104) |
 | another member holds it, or this node released it or is fenced | receive |
 | no claim yet | paused, until `keel vip promote` on the node that is to send |
@@ -657,6 +657,81 @@ and keel#69 (one writer for instance.yaml) is open. 0049's "writes
 `role: replica` into its own spec" is read as the emitted spec, a
 precision the maintainer approved on 2026-10-11 and the handbook records
 under 0049.
+
+## The files of a failover (keel#383)
+
+The database of a pair is semi-synchronous: an acknowledged row is on
+both nodes. The files of the replicated paths go by syncthing, which is
+asynchronous. A failover can make a replica the primary while it lacks
+files whose rows it has (Keel Nextcloud failure campaign, 2026-12-07:
+111 of 128 acknowledged uploads). keel closes that gap in three ways.
+
+**1. A planned stop waits for the files.**
+
+- A shutdown or a reboot of the primary: `keel-file-hold.service` runs
+  `keel database hold-files` when the system stops. It stops after
+  nginx and PHP (no new write) and before `keel-vip.service`, its
+  controller `keel-vip-control` (started with
+  `Before=keel-file-hold.service`), syncthing and `wg0` (the VIP, the lease and the link stay). It scans the
+  folders, then waits until the replica lacks no file of the primary
+  (the completion of the replica's device, as the primary sees it, 0
+  needed items and deletes, the replica connected), up to 120 s. A stop
+  that is not the system's (an upgrade, a person) holds nothing.
+- `keel vip promote` and `keel database promote` on the replica: the
+  replica first waits until it needs no file (needFiles 0, the holder's
+  syncthing connected), up to 120 s, while the holder still serves.
+  The holder, once its database takes no write, drains what is left, up
+  to 8 s, before it drops the VIP (the release must answer within the
+  members' channel's 30 s).
+- When a limit passes, the move goes on, and one alert
+  (`filesync-hold`) says how many files the replica lacks.
+
+**2. An old primary gives back only what the primary lacks.** A
+primary's folders send and receive. When a node whose last direction was
+primary (`/var/lib/keel/filesync/direction`, kept across a boot) joins as
+the replica, its folders receive only, and keel runs a send-back that
+**only adds**: nothing the primary holds is replaced or deleted. Once
+the folders are idle, every local change is moved into
+`.stversions/keel-returned-<time>/` of its folder and the local changes
+are reverted, so the folder holds the primary's files. Then each held
+file: not on the primary (no global entry, or one deleted only by this
+node's own revert) is copied back as a new file; on the primary with
+other content is copied beside it as
+`NAME.sync-conflict-<time>-KEELRET.EXT`; the same content, deleted by
+the primary, or empty (0 bytes, a file a crash truncated) is not given
+back. Only when the folder's local changes are exactly those new files
+do the folders send and receive, until the primary holds each of them
+(its device in the availability of each file); then they
+receive only again. An alert (`filesync-send-back`) gives the counts;
+every held file stays in `.stversions`. Each step reads the folder's
+status and never waits on a scan, so a folder that pulls many files
+makes the follow wait, not fail; after 120 s one alert says that it
+goes on. (The real test of 2026-12-07: with syncthing's own conflict
+rule, an old primary whose last uploads a disk failure had left empty
+replaced 121 good copies on the new primary.) At start, syncthing's
+folders are paused unless the state names a direction, so nothing is
+sent before the role is known. A replica's folders receive only:
+nothing written on a replica reaches the primary.
+
+**3. The lag of the replica.** `keel database watch` records the
+replica's file lag in `/var/lib/keel/filesync/lag`: behind when a folder
+needed files in 3 runs in a row (60 s to 90 s), which is also the
+`needFiles` alert, and still pulls (a folder that is idle with files to
+need waits for files that no device can give, after a disk failure). On the end of the holder's lease, a replica that is
+behind while the holder's syncthing is connected does not claim for up
+to 60 s: the holder lost its lease, not its node, and takes its VIP
+back (keel#360), or the files catch up. When the holder is not
+connected (unreachable), or after the 60 s, the replica claims, and its
+follow alerts at the flip to primary (`filesync-lag`). A holder whose disk is dead can keep its
+syncthing connected: then the replica waits the full 60 s (seen in the
+real test of 2026-12-07).
+
+**The limit that stays.** In an unplanned failover (the primary's node
+or zone goes off, its disk fails), the files that the primary
+acknowledged in the last seconds of the syncthing lag can be missing on
+the new primary while their rows are there. When the old node returns,
+it gives them back (2) with no person, unless a crash emptied them. When it never returns, or its
+disk lost them, they are lost. Decision 0050 names this limit.
 
 ## A planned promote of a PostgreSQL pair that fails
 

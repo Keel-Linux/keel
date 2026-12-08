@@ -115,6 +115,8 @@ def promote(here: Here, gone: bool, out: Callable[[str], None],
         if refusal:
             out(refusal)
             return exits.MESH_REFUSED
+        if not gone:
+            files_first(here, document, out)
         if not with_etcd(here):
             return after(promoted(here, vip, gone, out))
         if not gone:
@@ -129,6 +131,25 @@ def promote(here: Here, gone: bool, out: Callable[[str], None],
     except (VipError, NodeError, ValueError, SigningError) as e:
         out(f"keel vip promote: {e}")
         return exits.APPLY_FAILED
+
+
+def files_first(here: Here, document: dict,
+                out: Callable[[str], None]) -> None:
+    """A planned promote waits until this replica needs no file of the
+    holder, up to filehold.PROMOTE_LIMIT, while the holder still serves
+    (keel#383); after the limit, one alert, and the promote goes on"""
+    from keel.system import filehold
+    try:
+        left, why = filehold.caught_up(here.root, document,
+                                       filehold.PROMOTE_LIMIT, out)
+        if left != 0:
+            out("the promote goes on before this node has every file;"
+                " the old primary sends the rest back when it joins as"
+                " the replica")
+            filehold.alert_late(here.root, "keel vip promote",
+                                filehold.PROMOTE_LIMIT, left, why, out)
+    except Exception as e:  # noqa: BLE001 - never stops the promote
+        out(f"the files were not checked before the promote: {e}")
 
 
 def without_waiting(here: Here, vip: str) -> Here:

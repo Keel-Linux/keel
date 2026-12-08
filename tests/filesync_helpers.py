@@ -170,10 +170,13 @@ class FakeApi:
         self.connected = connected
         self.ignore_patch = ignore_patch
         self.calls: list[tuple] = []
+        # the completions of the peer, one per call, the last one kept
+        self.completions: list[dict] = [{"remoteState": "valid",
+                                         "needItems": 0, "needDeletes": 0}]
         self.folders: dict[str, dict] = {}
         self.devices: dict[str, dict] = {}
 
-    def __call__(self, key, method, path, body=None):
+    def __call__(self, key, method, path, body=None, timeout=None):
         self.calls.append((key, method, path, body))
         if self.down:
             raise filesync_api.ApiError(f"{method} {path}: no answer")
@@ -193,6 +196,12 @@ class FakeApi:
             return {"state": self.state, "error": self.error,
                     "receiveOnlyChangedFiles": self.receive_changed,
                     "needFiles": self.need}
+        if path.startswith("/rest/db/scan"):
+            return None
+        if path.startswith("/rest/db/completion"):
+            if len(self.completions) > 1:
+                return dict(self.completions.pop(0))
+            return dict(self.completions[0])
         if path == "/rest/system/connections":
             return {"connections": {PEER: {"connected": self.connected}}}
         raise filesync_api.ApiError(f"{method} {path}: HTTP 404", 404)

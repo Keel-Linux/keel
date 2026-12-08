@@ -52,9 +52,10 @@ from keel.mesh.vipnode import Here, VipError
 from keel.network.marker import path as rooted
 
 UNIT = "keel-vip-control"
+HOLD_UNIT = "keel-file-hold.service"
 CREDENTIALS = 3
 OPS = ("facts", "held", "take", "sign", "hold", "carry", "drop", "carried",
-       "bounded", "doubt", "stopped")
+       "bounded", "doubt", "stopped", "lag")
 
 
 def unit_name(root: str) -> str:
@@ -95,6 +96,11 @@ def start_unit(path: str, run: Callable[[tuple[str, ...]], str | None],
     run(("systemctl", "stop", unit))
     problem = run(("systemd-run", f"--unit={unit}", "--collect", "--quiet",
                    f"--property=NetworkNamespacePath={found}",
+                   # at a shutdown keel-file-hold.service stops first, so
+                   # the VIP stays until the replica has every file
+                   # (keel#383); a unit file must never name this
+                   # transient unit, or systemd-run refuses to start it
+                   f"--property=Before={HOLD_UNIT}",
                    *(f"--property={one}"
                      for one in bridge.LISTENER_PROPERTIES),
                    *((f"--setenv=PYTHONPATH={pythonpath}",)
@@ -164,6 +170,8 @@ def answered(ops: Ops, data: bytes) -> dict:
         if op == "doubt":
             ops.doubt(str(found["vip"]), bool(found["on"]))
             return {"ok": None}
+        if op == "lag":
+            return {"ok": ops.lag(str(found["vip"]))}
         if op == "stopped":
             ops.stopped(str(found["vip"]), int(found["epoch"]),
                         str(found["lease"])[:64])
@@ -245,6 +253,10 @@ class Remote(Ops):
 
     def bounded(self, vip: str) -> bool | None:
         return self.ask("bounded", vip=vip)
+
+    def lag(self, vip: str) -> dict | None:
+        found = self.ask("lag", vip=vip)
+        return found if isinstance(found, dict) else None
 
 
 CREDENTIAL_FILES = (etcdstate.ROOT_CERT, etcdstate.MEMBER_CERT,

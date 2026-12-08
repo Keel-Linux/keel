@@ -139,6 +139,18 @@ EXPIRED_SAID = (" (expired at its due time: the old primary is gone, so the"
 # damaged state file, a key not readable for a moment, the root half
 # gone a moment
 FAILURES = (VipError, NodeError, ValueError, OSError)
+# how long a replica whose files are behind a reachable holder's waits
+# on the end of the holder's lease before it claims anyway (keel#383)
+FILE_DEFER = 60.0
+FILES_DEFER_SAID = (
+    "vip {vip}: the holder's lease is gone, but this node's files are"
+    " behind and the holder's syncthing is connected: no claim for up to"
+    " {wait:g} s, so the holder takes its VIP back or the files catch up"
+    " (keel#383)")
+FILES_LATE_SAID = (
+    "vip {vip}: the files are still behind after {wait:g} s: this node"
+    " claims, and the files of the lag come back when the old primary"
+    " joins as the replica (keel#383)")
 
 
 def gone(ttl: int) -> bool:
@@ -497,6 +509,15 @@ class Ops:
     def bounded(self, vip: str) -> bool | None:
         return vipnet.bounded(self.here.iface(), vip, self.here.node.output)
 
+    def lag(self, vip: str) -> dict | None:
+        """This node's file lag as the database watch saw it last
+        (keel.system.filesync_lag): behind, connected and the age of the
+        record; None with no fresh record. Only for this node's own VIP"""
+        if vipstate.address(vip) != self.facts().vip:
+            raise VipError(f"{vip} is not this node's appliance.vip")
+        from keel.system import filesync_lag
+        return filesync_lag.lag(self.here.root)
+
     def stopped(self, vip: str, epoch: int, lease: str) -> None:
         """The mark that the holder's statement stopped this node's claim
         (keel#368), for keel database follow's alert: only for this
@@ -558,6 +579,10 @@ class Controller:
         # when this process first saw each claim of its own that it has
         # not renewed yet: a controller that starts cut off doubts too
         self.began: dict[str, float] = {}
+        # the lease whose end this node first did not claim on because
+        # its files were behind a reachable holder's, and when (keel#383)
+        self.files_deferred: dict[str, float] = {}
+        self.files_said: dict[str, bool] = {}
 
     def own(self, facts: Facts) -> list[Held]:
         """The VIPs this node holds by its own claim on a lease"""
@@ -762,12 +787,41 @@ class Controller:
                              f" alert: {e}")
             return
         self.stopped.pop(vip, None)
+        if self.deferred_for_files(vip, lease, moment):
+            return
         # the statement as read: one written after this read fails the
         # claim's transaction (keel#366)
         key = vipalone.key(facts.mesh_id, vip)
         self.claimed(facts, client, now, held, expired,
                      extra=[modified(key, revision) if revision
                             else absent(key)])
+
+    def deferred_for_files(self, vip: str, lease: str, moment: float
+                           ) -> bool:
+        """Whether this node waits before it claims because its files are
+        behind the holder's while the holder's syncthing is connected
+        (keel#383): the holder lost its lease, not its node, so it takes
+        its VIP back (keel#360) or this node catches up. At most
+        FILE_DEFER s after the first such turn; at once when the holder
+        is not connected, or when the record is unknown (an older root
+        half, or no fresh record)"""
+        try:
+            lag = self.ops.lag(vip)
+        except (*FAILURES, AttributeError):
+            # an Ops of an older keel has no lag: no record
+            lag = None
+        if not lag or not lag.get("behind") or not lag.get("connected"):
+            self.files_deferred.pop(lease, None)
+            return False
+        first = self.files_deferred.setdefault(lease, moment)
+        if moment - first < FILE_DEFER:
+            if first == moment:
+                self.err(FILES_DEFER_SAID.format(vip=vip, wait=FILE_DEFER))
+            return True
+        if not self.files_said.get(lease):
+            self.files_said[lease] = True
+            self.err(FILES_LATE_SAID.format(vip=vip, wait=FILE_DEFER))
+        return False
 
     def take_back(self, facts: Facts, client: Client,
                   keys: dict[str, Seen]) -> None:

@@ -123,9 +123,9 @@ class TestThePaths(SyncCase):
         self.assertIn("/var/lib/keel", actions[0].summary)
 
     def test_the_folder_type_with_the_role(self):
-        self.assertEqual(filesync.folder_type("primary"), "sendonly")
+        self.assertEqual(filesync.folder_type("primary"), "sendreceive")
         self.assertEqual(filesync.folder_type("replica"), "receiveonly")
-        self.assertEqual(filesync.folder_type(None), "sendonly")
+        self.assertEqual(filesync.folder_type(None), "sendreceive")
 
 
 class TestTheRender(SyncCase):
@@ -158,11 +158,11 @@ class TestTheRender(SyncCase):
         self.assertIn("<apikey>key</apikey>", text)
         self.assertIn('fsWatcherDelayS="1"', text)
 
-    def test_a_primary_sends_only_and_keeps_no_versions(self):
+    def test_a_primary_sends_and_receives_and_keeps_versions(self):
         text = filesync.config_xml(DEVICE, PEER, PEER_ADDRESS, ADDRESS,
                                    "key", (CONTENT,), "primary")
-        self.assertIn(f'path="{CONTENT}" type="sendonly"', text)
-        self.assertNotIn("versioning", text)
+        self.assertIn(f'path="{CONTENT}" type="sendreceive"', text)
+        self.assertIn('<versioning type="simple">', text)
 
     def test_an_unproven_node_pauses_its_folders(self):
         text = filesync.config_xml(DEVICE, None, None, ADDRESS, "key",
@@ -224,6 +224,34 @@ class TestTheRender(SyncCase):
         self.assertEqual(result.count("<paused>false</paused>"), 2)
         self.assertIn('<device id="D2" name="keel-peer">\n'
                       '        <paused>false</paused>', result)
+
+    def test_the_start_pause_follows_the_direction_in_the_state(self):
+        # keel#383: a follow that paused the folders before syncthing
+        # started left the state "paused", and the old file (sendreceive,
+        # not paused) started sending; only a direction keeps the file
+        import tempfile
+        text = ('<configuration>\n    <folder id="a" path="/x">\n'
+                '        <paused>false</paused>\n    </folder>\n'
+                '</configuration>\n')
+        for state, paused in (("paused", True), ("", True),
+                              ("primary", False), ("replica", False),
+                              ("returning", False)):
+            with self.subTest(state=state), \
+                    tempfile.TemporaryDirectory() as tmp:
+                config = os.path.join(tmp, "config.xml")
+                with open(config, "w") as handle:
+                    handle.write(text)
+                where = os.path.join(tmp, "state")
+                if state:
+                    with open(where, "w") as handle:
+                        handle.write(state + "\n")
+                command = filesync.START_PAUSED.replace(
+                    "/" + filesync.CONFIG, config).replace(
+                    "/" + filesync.STATE_FILE, where)
+                subprocess.run(command, shell=True, check=True)
+                with open(config) as handle:
+                    self.assertEqual("<paused>true</paused>" in
+                                     handle.read(), paused)
 
     def test_a_path_that_is_not_there_yet_does_not_stop_the_unit(self):
         # systemd skips a "-" path that is missing; without the prefix
@@ -489,7 +517,7 @@ class TestThePlan(SyncCase):
 def row(content=0, need=0, **more):
     return {"receiveOnlyChangedFiles": content, "needFiles": need,
             "state": "idle", "error": "", "paused": False,
-            "type": "sendonly", **more}
+            "type": "sendreceive", **more}
 
 
 class TestTheDiffRows(SyncCase):
@@ -550,7 +578,7 @@ class TestTheDiffRows(SyncCase):
         found, _ = self.fields(replica, state="primary")
         one = self.named(found, f"filesync.{CONTENT}.folder")
         self.assertEqual((one.status, one.declared, one.observed),
-                         (DRIFT, "sendonly", "receiveonly"))
+                         (DRIFT, "sendreceive", "receiveonly"))
 
     def test_a_folder_in_error_is_not_a_clean_one(self):
         broken = {CONTENT: row(state="error", error="folder path missing"),

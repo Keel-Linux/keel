@@ -1,3 +1,40 @@
+keel (0.23.159) unstable; urgency=medium
+
+  * keel#383: a failover could make a replica the primary while it lacked
+    acknowledged files (syncthing is asynchronous). Three changes:
+    a planned stop of the primary waits for the replica's files: at a
+    shutdown or a reboot, keel-file-hold.service (keel database
+    hold-files) holds the VIP after nginx and PHP stop until the replica
+    lacks no file, up to 120 s; keel vip promote and keel database
+    promote wait until the replica needs no file, up to 120 s, and the
+    holder drains the rest, up to 8 s, before its release; a passed
+    limit alerts (filesync-hold). A primary's folders now send and
+    receive. An old primary that joins as the replica gives back only
+    what the primary lacks: its local changes are held in .stversions,
+    reverted, and only files the primary does not have are copied back
+    (other content goes beside the primary's file as a
+    .sync-conflict-...-KEELRET copy; an empty file, the same content or
+    a file the primary deleted is never given back); only then do its
+    folders send, until the primary has them. Nothing of the primary is
+    replaced or deleted. No step waits on a scan. Syncthing starts with
+    its folders paused unless the state names a direction. The count is
+    alerted
+    (filesync-send-back). keel database watch records the replica's file
+    lag; on the end of the holder's lease a replica that is behind while
+    the holder's syncthing is connected does not claim for up to 60 s
+    (the holder takes its VIP back, keel#360), and a promotion with a
+    lag alerts (filesync-lag).
+
+  * keel#383, the send-back: the directories keel makes in a folder
+    (.stversions/keel-returned-<time>/ and the place of a file given
+    back) take the owner of the folder. keel runs as root and syncthing
+    as its own user: a .stversions that root made was a directory
+    syncthing could not write, so its versioner could not keep a file
+    the primary deleted, and the replica never took that deletion (a
+    pull error; seen in CI, the old primary kept post-02.txt).
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 14:00:00 +0000
+
 keel (0.23.158) unstable; urgency=medium
 
   * keel#391, the parts of the Patroni path of decision 0101 that the

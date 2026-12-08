@@ -264,6 +264,36 @@ def seed(root: str) -> None:
         fob.write("not replicated\n")
 
 
+def tree_files(root: str, folder: str) -> dict[str, str]:
+    """Each replicated file under a path and the digest of its content,
+    with the exclusions of tree_hash"""
+    base = os.path.join(root, "var/www/blog", folder)
+    files = {}
+    for where, dirs, names in os.walk(base):
+        dirs[:] = [d for d in dirs if d not in (".stversions", "cache")]
+        for name in names:
+            if name in (".stignore", ".stfolder") or CONFLICT in name:
+                continue
+            path = os.path.join(where, name)
+            try:
+                with open(path, "rb") as fob:
+                    files[os.path.relpath(path, base)] = \
+                        hashlib.sha256(fob.read()).hexdigest()[:12]
+            except FileNotFoundError:
+                files[os.path.relpath(path, base)] = "changing"
+    return files
+
+
+def tree_differences(folder: str) -> list[str]:
+    """What differs between A and B under a path: NAME (A only), NAME
+    (B only), NAME (content)"""
+    a, b = tree_files(ROOTS[0], folder), tree_files(ROOTS[1], folder)
+    return sorted([f"{n} (A only)" for n in a.keys() - b.keys()] +
+                  [f"{n} (B only)" for n in b.keys() - a.keys()] +
+                  [f"{n} (content)" for n in a.keys() & b.keys()
+                   if a[n] != b[n]])
+
+
 def tree_hash(root: str, folder: str) -> str:
     """The checksums of every replicated file under a path, as a digest:
     syncthing's own markers and versions are this node's alone, and the
@@ -459,6 +489,100 @@ def cut_primary(report: dict, sync_s: float) -> None:
     report["cut_primary"] = found
 
 
+# how often the test follows again during a send-back (the database
+# watch of a node does so each 30 s)
+FOLLOW_AGAIN_S = 2.0
+
+
+def send_back(report: dict, sync_s: float) -> None:
+    """keel#383: the old primary's files reach the new primary. A is the
+    primary, B its replica, in sync; the link is cut; A takes a file the
+    replica never got, and a change of post-03; B is promoted and takes
+    a file, a later change of post-03, and deletes post-02; the link
+    heals and A joins as the replica. A gives its file back, B's post-03
+    stays with A's kept as a conflict copy, A's empty post-04 never
+    replaces B's, post-02 stays deleted, and A's folders end receive
+    only: nothing of the primary is replaced or deleted"""
+    found = {}
+    content = "var/www/blog/content"
+    a_only = os.path.join(content, "only-on-the-old-primary.txt")
+    b_only = os.path.join(content, "only-on-the-new-primary.txt")
+    found["a_primary"] = flip("A", "primary")
+    found["b_replica"] = flip("B", "replica")
+    found["baseline_s"] = wait_until(in_sync, sync_s)
+    # the conflict copies of the cases before this one stay: only the
+    # copies this case makes are its own
+    before = [set(one for one in os.listdir(os.path.join(ROOTS[i], content))
+                  if CONFLICT in one) for i in (0, 1)]
+    for n in (1, 2):
+        etcd_netns.leg(f"to{n}", "100%")
+    with open(os.path.join(ROOTS[0], a_only), "w") as fob:
+        fob.write("acknowledged on A, never sent\n")
+    old = os.path.join(ROOTS[0], content, "post-03.txt")
+    with open(old, "w") as fob:
+        fob.write("A's change, older\n")
+    os.utime(old, (time.time() - 600, time.time() - 600))
+    # a crash left this upload empty on the old primary: never sent over
+    # the primary's good copy (the real test of 2026-12-07)
+    open(os.path.join(ROOTS[0], content, "post-04.txt"), "w").close()
+    found["a_paused"] = flip("A", "none")
+    found["b_primary"] = flip("B", "primary")
+    with open(os.path.join(ROOTS[1], b_only), "w") as fob:
+        fob.write("written on the new primary\n")
+    with open(os.path.join(ROOTS[1], content, "post-03.txt"), "w") as fob:
+        fob.write("B's change, newer\n")
+    os.remove(os.path.join(ROOTS[1], content, "post-02.txt"))
+    for n in (1, 2):
+        etcd_netns.leg(f"to{n}")
+    # the send-back takes one step per follow, and on a node the
+    # database watch follows again each 30 s until DIRECTION says replica
+    # (keel.system.filesync_return): here the test follows again each
+    # FOLLOW_AGAIN_S s, up to sync_s. The state file says replica after
+    # the first follow, while the send-back is still under way
+    flips = []
+    started = time.monotonic()
+    while time.monotonic() - started < sync_s:
+        flips.append(flip("A", "replica"))
+        if (_text(ROOTS[0], filesync_io.DIRECTION) or "").strip() == \
+                "replica":
+            break
+        time.sleep(FOLLOW_AGAIN_S)
+    found["a_flips"] = flips[-3:]
+    found["a_follows"] = len(flips)
+    found["a_state"] = (_text(ROOTS[0], filesync_io.STATE_FILE) or ""
+                        ).strip()
+    found["a_direction"] = (_text(ROOTS[0], filesync_io.DIRECTION) or ""
+                            ).strip()
+    found["reached_s"] = wait_until(
+        lambda: os.path.exists(os.path.join(ROOTS[1], a_only)), sync_s)
+    found["converged_s"] = wait_until(in_sync, sync_s)
+    found["differences"] = {folder: tree_differences(folder)
+                            for folder in ("content", "media")}
+    # which side holds what of post-02: B never indexed its removal, or
+    # A's entry won over B's deletion, or A has the deletion still to do
+    found["post02_entries"] = {node: agent_send(node, "entry post-02.txt",
+                                                60) for node in NAMES}
+    found["b_counts"] = agent_send("B", "counts", 60)
+    if found["converged_s"] is None:
+        found["scanned"] = {node: agent_send(node, "scan", 60)
+                            for node in NAMES}
+        found["converged_after_scan_s"] = wait_until(in_sync, 60)
+        found["post02_entries_after_scan"] = {
+            node: agent_send(node, "entry post-02.txt", 60)
+            for node in NAMES}
+    found["post02_on_a"] = os.path.exists(os.path.join(ROOTS[0], content,
+                                                       "post-02.txt"))
+    found["post03"] = [(_text(ROOTS[i], os.path.join(
+        content, "post-03.txt")) or "").strip() for i in (0, 1)]
+    found["post04"] = [(_text(ROOTS[i], os.path.join(
+        content, "post-04.txt")) or "").strip() for i in (0, 1)]
+    found["conflicts"] = [sorted(one for one in os.listdir(
+        os.path.join(ROOTS[i], content))
+        if CONFLICT in one and one not in before[i]) for i in (0, 1)]
+    found["a_counts"] = clean_counts("A", COUNTS_S)
+    report["send_back"] = found
+
+
 def partition(report: dict, sync_s: float) -> None:
     """The fifth profile: both legs at 100% loss while the primary
     writes, then healed; the checksums converge, the counters clean"""
@@ -633,7 +757,9 @@ def command(words: list[str], root: str, doc: dict, peer, here,
         return {"stopped": True}
     if words[:1] == ["clear-render"]:
         for name in (filesync.RECORD, filesync.CONFIG, filesync_io.STATE_FILE,
-                     filesync_io.PENDING, filesync_io.WATCH_STATE):
+                     filesync_io.PENDING, filesync_io.WATCH_STATE,
+                     filesync_io.DIRECTION, filesync_io.RETURNING_MARK,
+                     filesync_io.LAG_FILE):
             try:
                 os.remove(os.path.join(root, name))
             except OSError:
@@ -652,6 +778,16 @@ def command(words: list[str], root: str, doc: dict, peer, here,
         return {"cleared": True}
     if words[:1] == ["counts"]:
         return {"counts": filesync_api.counts(root, PATHS)}
+    if words[:1] == ["entry"] and len(words) == 2:
+        return entry_of(root, words[1])
+    if words[:1] == ["scan"]:
+        key = filesync_api.key_of(root)
+        try:
+            for path in PATHS:
+                filesync_api.scan(key, path)
+        except (filesync_api.ApiError, TypeError) as e:
+            return {"error": str(e)}
+        return {"scanned": True}
     if words[:1] == ["pair"]:
         said = []
         return {"code": vippromote.pair(here, words[1], said.append),
@@ -660,6 +796,33 @@ def command(words: list[str], root: str, doc: dict, peer, here,
         return {"device": filesync.device_id(root),
                 "peer": ( _text(root, filesync.PEER_FILE) or "").strip()}
     return None
+
+
+def entry_of(root: str, name: str) -> dict:
+    """What syncthing holds of one file of the content folder: the local
+    and the global entry (deleted, version, who changed it last), and
+    the folder's deletions still to do and its pull errors"""
+    key = filesync_api.key_of(root)
+    folder = filesync_io.folder_id(CONTENT)
+    found: dict = {}
+    try:
+        answer = filesync_api.request(
+            key, "GET", f"/rest/db/file?folder={folder}&file={name}")
+        for side in ("local", "global"):
+            one = answer.get(side) or {}
+            found[side] = {k: one.get(k) for k in
+                           ("deleted", "version", "modifiedBy", "size")}
+        status = filesync_api.request(key, "GET",
+                                      f"/rest/db/status?folder={folder}")
+        found["needDeletes"] = status.get("needDeletes")
+        found["pullErrors"] = status.get("pullErrors")
+        if status.get("pullErrors"):
+            errors = filesync_api.request(
+                key, "GET", f"/rest/folder/errors?folder={folder}")
+            found["errors"] = (errors or {}).get("errors")
+    except (filesync_api.ApiError, TypeError, AttributeError) as e:
+        found["error"] = str(e)
+    return found
 
 
 def driver() -> None:
@@ -751,6 +914,7 @@ def driver() -> None:
         report["partition_baseline_s"] = wait_until(in_sync, 300)
         partition(report, 300)
         cut_primary(report, 300)
+        send_back(report, 300)
     except Exception as e:  # noqa: BLE001 - the report says how it ended
         report["error"] = repr(e)
         report["traceback"] = traceback.format_exc()

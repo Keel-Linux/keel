@@ -22,7 +22,13 @@ TIMEOUT = 5
 VERSIONING_KEEP = 5
 SEND = "sendonly"
 RECEIVE = "receiveonly"
+# a primary sends and receives (keel#383): it takes the files an old
+# primary that returns sends back. A replica receives only, so nothing
+# it writes ever reaches the primary
+SEND_RECEIVE = "sendreceive"
 COUNTERS = ("receiveOnlyChangedFiles", "needFiles")
+# a scan of a large folder takes longer than one ordinary call
+SCAN_TIMEOUT = 120
 
 
 class ApiError(Exception):
@@ -38,7 +44,8 @@ def key_of(root: str) -> str | None:
     return io.read(root, io.APIKEY)
 
 
-def request(key: str, method: str, path: str, body=None):
+def request(key: str, method: str, path: str, body=None,
+            timeout: float = TIMEOUT):
     """One call; the decoded JSON of the answer, or None for no body"""
     if not key:
         raise ApiError("there is no API key")
@@ -48,7 +55,7 @@ def request(key: str, method: str, path: str, body=None):
         data = json.dumps(body)
         headers["Content-Type"] = "application/json"
     connection = http.client.HTTPConnection(GUI_ADDRESS, GUI_PORT,
-                                            timeout=TIMEOUT)
+                                            timeout=timeout)
     try:
         connection.request(method, path, data, headers)
         answer = connection.getresponse()
@@ -68,19 +75,26 @@ def request(key: str, method: str, path: str, body=None):
         raise ApiError(f"{method} {path}: the answer is not JSON") from e
 
 
+def type_of(target: str) -> str:
+    """The folder type of a direction: a replica receives only; a
+    primary, and an old primary that sends its files back, send and
+    receive (keel#383)"""
+    return RECEIVE if target == io.REPLICA else SEND_RECEIVE
+
+
 def folder_body(path: str, target: str, device: str, peer: str | None
                 ) -> dict:
     """The part of a folder's configuration a flip sets. A pause sets
-    the pause only: the direction comes back with the proven role"""
+    the pause only: the direction comes back with the proven role. Every
+    direction keeps old versions, so a file that a received one replaces
+    is kept"""
     if target == io.PAUSED:
         return {"paused": True}
     devices = [{"deviceID": device}] + (
         [{"deviceID": peer}] if peer else [])
-    versioning = ({"type": "simple", "params": {"keep": str(VERSIONING_KEEP)}}
-                  if target == io.REPLICA else
-                  {"type": "", "params": {}})
-    return {"type": RECEIVE if target == io.REPLICA else SEND,
-            "paused": False, "devices": devices, "versioning": versioning}
+    versioning = {"type": "simple", "params": {"keep": str(VERSIONING_KEEP)}}
+    return {"type": type_of(target), "paused": False, "devices": devices,
+            "versioning": versioning}
 
 
 def apply_folders(key: str, paths: tuple[str, ...], target: str,
@@ -114,7 +128,7 @@ def verify(key: str, paths: tuple[str, ...], target: str,
                            f" {found.get('paused')}, not asked")
         if target == io.PAUSED:
             continue
-        wanted = RECEIVE if target == io.REPLICA else SEND
+        wanted = type_of(target)
         if found.get("type") != wanted:
             raise ApiError(f"folder {path}: type is {found.get('type')},"
                            f" not {wanted}")
@@ -170,3 +184,36 @@ def counts(root: str, paths: tuple[str, ...]) -> dict[str, dict] | None:
             return None
         found[path] = row
     return found
+
+
+def scan(key: str, path: str, timeout: float = SCAN_TIMEOUT) -> None:
+    """A scan of the folder of `path`, waited for up to `timeout`: the
+    index then holds every file on the disk, also one the watcher did
+    not report yet"""
+    request(key, "POST", f"/rest/db/scan?folder={io.folder_id(path)}",
+            timeout=timeout)
+
+
+def completion(key: str, path: str, device: str) -> dict:
+    """What `device` lacks of the folder of `path`, as this node knows
+    it: needItems, needDeletes and remoteState ("valid" while the device
+    is connected and shares the folder); ApiError when there is no
+    answer of that shape"""
+    found = request(key, "GET", f"/rest/db/completion?folder="
+                    f"{io.folder_id(path)}&device={device}")
+    if not isinstance(found, dict):
+        raise ApiError(f"folder {path}: no completion of {device}")
+    return found
+
+
+def lacks(found: dict) -> int | None:
+    """The items a completion says the device lacks; None when the
+    device is not connected or does not share the folder, so nothing
+    it says can be trusted"""
+    if found.get("remoteState") != "valid":
+        return None
+    try:
+        return int(found.get("needItems") or 0) + \
+            int(found.get("needDeletes") or 0)
+    except (TypeError, ValueError):
+        return None

@@ -157,7 +157,7 @@ class TestTheFlip(FlipCase):
             return 0
         with mock.patch("keel.system.filesync_owner.repair", look):
             self.flip("primary", here=Here(), api=api)
-        self.assertEqual(seen, [{"sendonly"}] * 2)
+        self.assertEqual(seen, [{"sendreceive"}] * 2)
 
 
 if __name__ == "__main__":
