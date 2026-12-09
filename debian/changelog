@@ -11,8 +11,8 @@ keel (0.23.167) unstable; urgency=medium
   * keel#409: a cut of the MariaDB replica stopped the holder's writes
     for about 65 s: the watch counted the held commits' 30 s from its
     own first sight, and ran every 30 s. Now the wait is counted from
-    the server's oldest waiting commit, and keel-database-fallback.timer
-    runs keel database fallback every 5 s. The wait is 10 s, so writes
+    the server's oldest waiting commit, and keel-database-fallback.service,
+    one process on each node, runs keel database fallback every 5 s. The wait is 10 s, so writes
     go on within about 15 s, inside the VIP lease's TTL of 20 s. The
     safety is the lease: the fallback comes only with the VIP carried and
     no doubt. 10 s is above the longest commit of a healthy pair on the

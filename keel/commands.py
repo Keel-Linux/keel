@@ -798,8 +798,16 @@ def database_fallback(args) -> int:
     if refusal:
         error(refusal)
         return exits.APPLY_NEEDS_ROOT
-    return dbwatch.fallback(os.path.abspath(root), args.spec, print,
-                            lambda line: print(line, file=sys.stderr))
+    def err(line: str) -> None:
+        print(line, file=sys.stderr, flush=True)
+
+    def out(line: str) -> None:
+        print(line, flush=True)
+    every = getattr(args, "every", None)
+    if every:
+        return dbwatch.fallback_loop(os.path.abspath(root), args.spec,
+                                     max(every, 1.0), out, err)
+    return dbwatch.fallback(os.path.abspath(root), args.spec, out, err)
 
 
 def database_hold_files(args) -> int:

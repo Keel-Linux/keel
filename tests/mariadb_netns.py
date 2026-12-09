@@ -129,7 +129,7 @@ class Follower:
         # thread and file descriptor) orders the two. On one thread a
         # follow waited for a whole watch run (7 to 16 s seen in CI)
         threading.Thread(target=self.watching, daemon=True).start()
-        # keel-database-fallback.timer (keel#409), every FALLBACK_POLL_S
+        # keel-database-fallback.service (keel#409), every FALLBACK_POLL_S
         threading.Thread(target=self.falling_back, daemon=True).start()
 
     def stamp(self) -> float:
@@ -1097,7 +1097,7 @@ def replica_away(report: dict, pids: list[int]) -> None:
         "A", f"sql-short INSERT INTO {APP_DB}.t (v, at) VALUES"
         " ('held', 0)", 60)
     report["k270_semi_held"] = agent_send("A", "semisync")
-    # keel#409: with the fallback's timer, a write after the cut gets
+    # keel#409: with the fallback's service, a write after the cut gets
     # its OK about FALLBACK_S after the oldest held commit began
     resumed = agent_send("A", insert, 60)
     report["k409_resume"] = {"code": resumed.get("code"),

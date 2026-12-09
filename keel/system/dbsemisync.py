@@ -21,7 +21,7 @@ pair (0054): once the oldest held commit waited FALLBACK_S, and only
 while this node carries the VIP on the overlay with no doubt of its
 lease (keel#195). A thawed holder has neither: the kernel removed the VIP
 when its lifetime ended. keel database fallback, run by
-keel-database-fallback.timer every FALLBACK_POLL_S, and keel database
+keel-database-fallback.service every FALLBACK_POLL_S, and keel database
 watch make it (keel#409). The fallback sends SEMI_SYNC_FALLBACK, so the
 waiting commits end, and makes the replicas connect again, so the ACK
 receiver reads them. The watch sends the alert of the fallback.
@@ -62,8 +62,8 @@ QUESTION = mariadb.QUIET_CLIENT + ("--execute", SQL)
 # never reaches: on the design link (250 ms, 25 ms jitter, 2 % loss) the
 # longest commit of a healthy pair took 3.0 s in 1732 commits (the
 # real pair of keel#409, 2026-12-09), and 10 s also covers four
-# retransmissions in a row of a lost ACK (0.45 + 0.9 + 1.8 + 3.6 s). With keel-database-fallback.timer (every
-# FALLBACK_POLL_S) writes go on within FALLBACK_S + FALLBACK_POLL_S after
+# retransmissions in a row of a lost ACK (0.45 + 0.9 + 1.8 + 3.6 s).
+# With keel-database-fallback.service (every FALLBACK_POLL_S) writes go on within FALLBACK_S + FALLBACK_POLL_S after
 # a cut of the replica, inside the VIP lease's TTL (keel.mesh.vip.TTL)
 FALLBACK_S = 10
 FALLBACK_POLL_S = 5

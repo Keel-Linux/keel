@@ -254,11 +254,16 @@ def build_parser() -> argparse.ArgumentParser:
         "fallback",
         help="on a writable MariaDB holder, let the held commits go on"
         " alone once the oldest waited the fallback's time with no doubt"
-        " of the lease; what keel-database-fallback.timer runs (root,"
+        " of the lease; what keel-database-fallback.service runs (root,"
         " keel#409)",
     )
     add_common_options(fallback_parser)
     add_root_option(fallback_parser, "let the commits go on in")
+    fallback_parser.add_argument(
+        "--every", type=float, metavar="SECONDS",
+        help="run again each SECONDS and never end: what"
+        " keel-database-fallback.service runs",
+    )
     fallback_parser.set_defaults(handler="keel.commands.database_fallback")
     hold_parser = database_actions.add_parser(
         "hold-files",

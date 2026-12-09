@@ -281,12 +281,15 @@ class TestTheFallback(unittest.TestCase):
 
 
 class TestTheFallbackCommand(unittest.TestCase):
-    """keel database fallback, what keel-database-fallback.timer runs
+    """keel database fallback, what keel-database-fallback.service runs
     every FALLBACK_POLL_S (keel#409): only a writable MariaDB holder"""
 
     def setUp(self):
         self.root = tempfile.mkdtemp()
         self.lines: list[str] = []
+        os.makedirs(os.path.join(self.root, "var/lib/keel"), exist_ok=True)
+        with open(os.path.join(self.root, dbpair.ROLE_FILE), "w") as fob:
+            fob.write("role=primary\nreplicates=database\nvip=\n")
 
     def run_it(self, role="primary", read_only=False, engine="mariadb",
                held=(True, None)):
@@ -325,6 +328,42 @@ class TestTheFallbackCommand(unittest.TestCase):
                 code, hold = self.run_it(**kwargs)
                 self.assertEqual(code, 0)
                 hold.assert_not_called()
+
+    def test_a_node_whose_role_file_is_not_primary_reads_nothing_more(self):
+        """The service runs on every node of a pair each 5 s: a replica
+        or a witness stops at its role file, before the spec is read"""
+        os.makedirs(os.path.join(self.root, "var/lib/keel"), exist_ok=True)
+        with open(os.path.join(self.root, dbpair.ROLE_FILE), "w") as fob:
+            fob.write("role=replica\nreplicates=database\nvip=\n")
+        with mock.patch("keel.system.dbwatch.Node") as node:
+            code = dbwatch.fallback(self.root, "/spec", self.lines.append,
+                                    self.lines.append)
+        self.assertEqual(code, 0)
+        node.assert_not_called()
+
+    def test_the_loop_runs_each_period_and_lives_through_a_failure(self):
+        calls = []
+
+        def once(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("the server went away")
+            return 0
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 3:
+                raise KeyboardInterrupt
+        with mock.patch("keel.system.dbwatch.fallback", side_effect=once):
+            with self.assertRaises(KeyboardInterrupt):
+                dbwatch.fallback_loop(self.root, "/spec", 5,
+                                      self.lines.append, self.lines.append,
+                                      sleep=sleep)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(sleeps, [5, 5, 5])
+        self.assertTrue(any("the server went away" in one
+                            for one in self.lines))
 
     def test_the_start_of_the_wait_is_kept_for_the_watch(self):
         since = dbwatch._stamp(dbwatch._now())

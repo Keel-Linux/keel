@@ -581,6 +581,22 @@ def _hold(root: str, pair: dbpair.PairState, state: dict, out, runner,
     return False, None
 
 
+def fallback_loop(root: str, spec: str, every: float,
+                  out: Callable[[str], None], err: Callable[[str], None],
+                  sleep=None) -> int:
+    """keel database fallback --every SECONDS: one process that stays, so
+    a run does not pay Python's start (1.2 s of CPU each 5 s on a real
+    node). A failure of one run is said, and the next run comes"""
+    import time
+    sleep = sleep or time.sleep
+    while True:
+        try:
+            fallback(root, spec, out, err)
+        except Exception as e:  # one run's failure; the loop goes on
+            err(f"database fallback: {e!r}")
+        sleep(every)
+
+
 def _fall_back(root: str, pair: dbpair.PairState, doc: dict | None,
                runner) -> str:
     """The fallback's statements, under the lock of the replication: a
@@ -589,7 +605,6 @@ def _fall_back(root: str, pair: dbpair.PairState, doc: dict | None,
     are read again under the lock. Why it was not done, or ''"""
     import fcntl
     from keel.system import dbreadonly
-    from keel.system import dbsemisync
     if dbreadonly.holds_replication_lock(root):
         why = _no_fallback(root, pair, doc)
         return why or _fallback_statements(runner)
@@ -618,12 +633,21 @@ def _fallback_statements(runner) -> str:
 
 def fallback(root: str, spec: str, out: Callable[[str], None],
              err: Callable[[str], None], runner=subprocess.run) -> int:
-    """keel database fallback, what keel-database-fallback.timer runs
+    """keel database fallback, what keel-database-fallback.service runs
     every dbsemisync.FALLBACK_POLL_S (keel#409): on a writable MariaDB
     holder only, the hold engaged and its fallback, as keel database
     watch does them, so a cut replica stops the writes for about
     FALLBACK_S, not up to one more watch interval. The alert of the
     fallback stays the watch's"""
+    try:
+        with open(os.path.join(root, dbpair.ROLE_FILE)) as fob:
+            recorded = fob.read()
+    except OSError:
+        recorded = ""
+    # each FALLBACK_POLL_S on every node of a pair: a replica or a
+    # witness stops here, before the spec is read
+    if f"role={dbpair.PRIMARY}\n" not in recorded:
+        return exits.OK
     try:
         doc = Node(root, spec).document()
     except (NodeError, ValueError) as e:

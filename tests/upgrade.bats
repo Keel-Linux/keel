@@ -68,9 +68,9 @@ active() {
     [ "$status" -eq 0 ]
     stop="$(grep '^stop ' "$TMP/invoke.argv")"
     for unit in keel-mesh-sync.timer keel-mesh-etcd.timer \
-        keel-database-watch.timer keel-database-fallback.timer \
-        keel-database-dump.timer keel-database-position.timer \
-        keel-firewall-watch.timer keel-database-position.service; do
+        keel-database-watch.timer keel-database-dump.timer \
+        keel-database-position.timer keel-firewall-watch.timer \
+        keel-database-position.service keel-database-fallback.service; do
         [[ " $stop " == *" $unit "* ]]
     done
 }
@@ -113,13 +113,13 @@ active() {
 
 @test "the preinst waits for each oneshot a timer starts" {
     for unit in keel-mesh-sync keel-mesh-etcd keel-database-watch \
-        keel-database-fallback keel-database-dump keel-firewall-watch; do
+        keel-database-dump keel-firewall-watch; do
         echo 1 > "$TMP/state/$unit.service.activating"
     done
     run sh "$PREINST" upgrade 0.23.98
     [ "$status" -eq 0 ]
     for unit in keel-mesh-sync keel-mesh-etcd keel-database-watch \
-        keel-database-fallback keel-database-dump keel-firewall-watch; do
+        keel-database-dump keel-firewall-watch; do
         [ "$(cat "$TMP/state/$unit.service.activating")" = 0 ]
     done
 }

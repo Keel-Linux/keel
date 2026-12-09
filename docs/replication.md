@@ -252,8 +252,11 @@ state "Waiting for semi-sync ACK from slave"), not from the first run
 that sees it. With a replica connected only that commit counts: under
 a steady load some commit waits one round trip at almost every run,
 and a start kept from run to run grew to 34 s and made a healthy pair
-fall back. `keel-database-fallback.timer` runs `keel database fallback`
-every 5 s on every node; it acts only on the writable MariaDB holder.
+fall back. `keel-database-fallback.service` is one process on every
+node that runs `keel database fallback` every 5 s (a new run of keel
+each 5 s took 1.2 s of CPU); a node whose role file does not say
+primary reads nothing more, and it acts only on the writable MariaDB
+holder.
 So after a cut of the replica the writes go on within about 10 s + 5 s,
 inside the VIP lease's TTL of 20 s. Before, they stopped for about 65 s
 (30 s counted from the watch's first sight, and the watch runs every
