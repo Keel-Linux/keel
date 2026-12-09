@@ -9,9 +9,10 @@ keel (0.23.164) unstable; urgency=medium
     [::1]:23780 that sends to the nearest gateway that answers /health
     and moves back when it is healthy again, and writes it as Patroni's
     only etcd host. A reload does not change Patroni's etcd hosts, so
-    keel restarts a replica's Patroni when they change; a leader's
-    Patroni gets the new hosts at its next start. Without haproxy,
-    nothing changes and keel says so.
+    keel restarts a replica's Patroni when they change. A leader's
+    Patroni is reloaded, and keel restarts it at the first apply that
+    finds it a replica (/var/lib/keel/database/patroni-restart).
+    Without haproxy, nothing changes and keel says so.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Tue, 08 Dec 2026 18:00:00 +0000
 keel (0.23.163) unstable; urgency=medium
