@@ -1,3 +1,20 @@
+keel (0.23.165) unstable; urgency=medium
+
+  * etcd: on the first boot of cloud_advanced over a slow link, Monit
+    started etcd.service before etcd's cluster formed. The Monit file
+    watched etcd as soon as the overlay was enabled, and Debian's unit
+    has no condition, so etcd ran etcd-server's own defaults: a lone
+    member in /var/lib/etcd/default. When the cluster formed, keel
+    refused that member, the node stayed out of the cluster with 2 of 3
+    voters healthy, and keel-init waited for the nodes for good. keel
+    now treats etcd.service as waiting until
+    /var/lib/keel/etcd/cluster.json exists, as keel-vip.service, so
+    Monit does not watch it (and does not start it) before the cluster
+    forms. The apply that starts etcd at the formation writes the Monit
+    file with etcd in it.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 04:00:00 +0000
+
 keel (0.23.164) unstable; urgency=medium
 
   * keel#426: the follow of a MariaDB holder that waited 30 s for its
