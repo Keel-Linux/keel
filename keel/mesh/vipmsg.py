@@ -54,7 +54,11 @@ PATH = "/v1/vip"
 CLAIM, RELEASE, EPOCH, PAIR = "claim", "release", "epoch", "pair"
 SECRET = "secret"
 DEVICE = "device"
-KINDS = (CLAIM, RELEASE, EPOCH, PAIR, SECRET, DEVICE)
+# a physical copy of the holder's database, asked and pulled in pieces
+# by the other member of the pair (decision 0104, keel.system.dbcopy)
+COPY = "copy"
+KINDS = (CLAIM, RELEASE, EPOCH, PAIR, SECRET, DEVICE, COPY)
+COPY_OPS = ("make", "piece", "done")
 # the names of the secrets a pair shares, and their size
 SECRET_NAMES = ("database/replication", "anubis/signing_key",
                 "tls/certificate", "pair/check-token")

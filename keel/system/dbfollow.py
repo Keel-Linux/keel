@@ -216,6 +216,9 @@ class Followed:
         # nothing to follow, and that is no failure (keel#211). A spec apply
         # that declares a role leaves it off, and still refuses.
         self.nothing_without_vip = False
+        # the spec the follow reads: the seed's members' channel
+        # (decision 0104) speaks as the node it names
+        self.spec = ""
 
     def say(self, line: str) -> None:
         self.lines.append(line)
@@ -259,6 +262,7 @@ def follow(root: str, spec: str, confirmed: bool, found: Followed,
            alone: bool = False) -> None:
     """One run at a time: keel-database-follow.service and keel database
     watch never interleave between the proof and SET read_only OFF"""
+    found.spec = spec
     _fence_in_doubt(root, spec, found, runner)
     _alert_stopped(root, spec, found)
     try:
@@ -1256,9 +1260,13 @@ def _seed(root: str, host: str, port: int, state: DatabaseState,
     if logged is not None and logged.strip() == "0":
         found.say(WAITS_FOR_BINARY_LOG)
         return
+    pair = state.pair
+    by_copy = bool(pair and found.spec and pair.holder_address == host)
     action = SeedReplica(host, port, state.credential.value, drop,
-                         dbtls.options_lines(root), dbtls.master_options(root))
-    problem = dbseed.seed(root, action, runner)
+                         dbtls.options_lines(root), dbtls.master_options(root),
+                         vip=pair.vip if by_copy else "")
+    problem = dbseed.seed(root, action, runner,
+                          here=_here(root, found.spec) if by_copy else None)
     if problem:
         found.fail(problem)
         return

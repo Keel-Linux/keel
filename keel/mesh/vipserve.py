@@ -82,6 +82,8 @@ def answer(here: Here, body: bytes, key: str) -> Answer:
             return shared(here, message)
         if message.kind == vipmsg.DEVICE:
             return device(here, message)
+        if message.kind == vipmsg.COPY:
+            return copied(here, message)
         return released(here, message)
     except ProtocolError as e:
         here.err(f"vip: refused a message from {key}: {e}")
@@ -221,6 +223,77 @@ def shared(here: Here, message: vipmsg.Message) -> Answer:
                       " pair's primary makes it at its first apply")
     here.err(f"vip {vip}: the {name} secret given to {message.sender}")
     return Answer(200, json.dumps({"value": value}).encode())
+
+
+def holds(here: Here, vip: str) -> bool:
+    """Whether this node holds `vip` now (decision 0104): its newest
+    claim is its own, it is neither fenced nor released, and its role
+    file says it is that VIP's primary"""
+    from keel.system import dbpair
+    held = vipnode.current(here, vip)
+    if held.claim is None or held.fenced or held.released or \
+            not same_key(held.claim.holder, here.own_key()) or \
+            vipstate.unconfirmed(here.root, vip):
+        return False
+    try:
+        with open(f"{here.root.rstrip('/')}/{dbpair.ROLE_FILE}") as fob:
+            lines = set(fob.read().split())
+    except OSError:
+        return False
+    return "role=primary" in lines and f"vip={vip}" in lines
+
+
+def _no(why: str) -> Answer:
+    return Answer(200, json.dumps({"state": "refused",
+                                   "problem": why}).encode())
+
+
+def copied(here: Here, message: vipmsg.Message) -> Answer:
+    """A physical copy of this node's database, to the other member of
+    the pair alone, from the holder alone (decision 0104): `make` starts
+    one or says how it goes, `piece` gives dbcopy.PIECE bytes of it,
+    `done` removes it"""
+    from keel.system import dbcopy
+    vip = of_the_pair(here, message, "ask a copy of the database")
+    op = message.body.get("op")
+    if op not in vipmsg.COPY_OPS:
+        raise Refusal(400, f"no copy operation is named {op!r}")
+    # an expected "no" is an answer, not a refusal: the members'
+    # channel blocks a source after MAX_REFUSED refusals in a minute
+    # (keel.mesh.listener), and a seed must never cost the pair its
+    # claims and releases
+    if not holds(here, vip):
+        return _no(f"this node does not hold {vip} now: ask the holder")
+    if op == "make":
+        if not dbcopy.available():
+            return _no(f"this node has no {dbcopy.TOOL} or zstd")
+        server, problem = dbcopy.versions()
+        if problem:
+            return _no(problem)
+        try:
+            found = dbcopy.start(here.root, vip, message.sender, here.err)
+        except (dbcopy.CopyError, OSError) as e:
+            return _no(str(e))
+        answer = {key: found.get(key) for key in
+                  ("id", "state", "size", "sha256", "raw", "problem")}
+        answer["server"] = server
+        return Answer(200, json.dumps(answer).encode())
+    copy = message.body.get("id")
+    if not isinstance(copy, str) or not copy.isalnum() or len(copy) > 64:
+        raise Refusal(400, "no copy is named")
+    if op == "done":
+        dbcopy.done(here.root, vip, copy)
+        here.err(f"vip {vip}: the copy of the database was taken by"
+                 f" {message.sender} and is removed")
+        return Answer(200, b"{}")
+    offset = message.body.get("offset")
+    if type(offset) is not int:
+        raise Refusal(400, "no offset in the message")
+    try:
+        data = dbcopy.piece(here.root, vip, copy, offset)
+    except (dbcopy.CopyError, OSError) as e:
+        return _no(str(e))
+    return Answer(200, json.dumps({"data": dbcopy.encoded(data)}).encode())
 
 
 def device(here: Here, message: vipmsg.Message) -> Answer:

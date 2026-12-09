@@ -36,7 +36,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from keel import exits
 from keel.mesh.admit import Admitter, Response
@@ -51,7 +51,11 @@ RUNTIME = "keel/mesh-listen-{id}"
 UNITS = {"mesh": UNIT, "access": "keel-access-listen@{id}"}
 RUNTIMES = {"mesh": RUNTIME, "access": "keel/access-listen-{id}"}
 SOCKET = "bridge.sock"
-MAX_MESSAGE = 65536
+# an answer of the members' channel up to its MAX_BODY (512 KiB) in
+# base64, with its envelope: a piece of a database copy (decision 0104)
+MAX_MESSAGE = 786432
+# what one read of the bridge takes at most
+READ = 65536
 CONNECT_WAIT = 30
 RETRY = 0.05
 PEERCRED = struct.Struct("3i")
@@ -195,12 +199,12 @@ def params_of(data: bytes) -> Params:
     joined = found["joined"]
     return Params(
         invite_id=str(found["invite_id"]),
-        expires=datetime.fromtimestamp(found["expires"], timezone.utc),
+        expires=datetime.fromtimestamp(found["expires"], UTC),
         host=str(found["host"]), port=int(found["port"]),
         overlay=str(found["overlay"]),
         joined=None if joined is None else (
             str(joined[0]), str(joined[1]),
-            datetime.fromtimestamp(joined[2], timezone.utc)),
+            datetime.fromtimestamp(joined[2], UTC)),
         kind=str(found.get("kind") or "mesh"))
 
 
@@ -208,10 +212,13 @@ def line(sock: socket.socket) -> bytes | None:
     """One message, None at the end; raises BridgeError past the cap"""
     found = bytearray()
     while not found.endswith(b"\n"):
-        chunk = sock.recv(1)
-        if not chunk:
+        # look first, then take up to the end of the line alone: what
+        # follows it is the next message's
+        seen = sock.recv(READ, socket.MSG_PEEK)
+        if not seen:
             return None
-        found += chunk
+        end = seen.find(b"\n")
+        found += sock.recv(len(seen) if end < 0 else end + 1)
         if len(found) > MAX_MESSAGE:
             raise BridgeError("a message longer than any the bridge has")
     return bytes(found)

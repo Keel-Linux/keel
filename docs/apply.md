@@ -650,18 +650,42 @@ compared with twice the dump's size, since the tables and indexes the
 load builds are about as large as its text. Too little is refused, and
 the machine is left as it was.
 
-**Why a dump and not `mariadb-backup`.** Both are the documented ways to
-seed a MariaDB replica. The dump was chosen because `mariadb-dump` is in
-the client every appliance with a server already has, where
-`mariadb-backup` is a package the images do not ship; because it needs
-nothing started on the primary and no port but the one replication
-already uses, where a streamed physical backup needs a listener or an
-SSH hop on the primary and a `--prepare` on the replica; and because a
-WordPress database is small enough that a logical copy costs seconds.
-It stops being the right tool for a database of tens of gigabytes, where
-loading SQL takes hours and the file needs as much room on the replica's
-disk; seeding that with `mariadb-backup` is the operator's step, and
-keel does not do it.
+**A physical copy of the holder first (decision 0104).** On a pair, the
+replica first asks the holder of the VIP for a physical copy on the
+members' channel: the holder makes it with `mariadb-backup --backup
+--stream=mbstream`, compressed by zstd, into a directory of mode 0700
+under `/var/lib/keel/database`, and gives it only to the other member of the pair
+record, and only while it holds the VIP (its own newest claim, not
+fenced, and its role file says primary). The replica pulls it in pieces
+of 256 KiB, two at a time, checks its SHA-256, unpacks and prepares it
+beside the data directory, and then stops the server, moves the data
+directory aside, moves the copy in and starts the server closed: with
+`skip-networking` and its socket in `/run/keel-database-seed`, a
+directory of mode 0700 owned by mysql, so that no client but keel
+reaches it. It gives itself back its own accounts as the dump leaves
+them (its own authentication for each account, the server's own
+accounts whole, the accounts the copy lacks created), starts its binary
+log at the copy's history, replicates from the copy's GTID position and
+takes `READ_ONLY ADMIN` again from the accounts the copy gave it (the
+copy has the holder's grants: before this, `admin` writes through
+read_only). Only then does it start the server open. A failure before
+the swap changes nothing, and the seed takes the dump below; a failure
+in the swap puts the old data directory back. The copy costs no round
+trip per table and few fsyncs: on a bench with 200 ms for each fsync,
+34 s against 654 s for the load of the same 139 tables. Its transfer
+costs about 200 to 285 KiB/s at 250 ms (each piece is a TCP connection
+of its own). Both nodes need the `mariadb-backup` package, of the version of their
+running server, and both servers must be of the same version; without
+it (a partial upgrade, such as the server 11.8.6 and mariadb-backup
+11.8.9), or with a holder whose keel does not know the request, the
+seed takes the dump.
+
+**The dump.** `mariadb-dump` is in the client every appliance with a
+server has, needs nothing started on the primary and no port but the
+one replication already uses. Its cost is per table, below. Its account
+alignment gives the primary's grants too, so `READ_ONLY ADMIN` is taken
+again at once after it, before replication starts; the server stays
+open meanwhile (keel#435).
 
 **What a seed says while it runs.** The dump costs a few round trips
 per table, so over the design link of 0050 its time follows the number
