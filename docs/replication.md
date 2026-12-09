@@ -295,6 +295,13 @@ on a holder that is read only and replicates from nobody, waits until
 so a primary that comes back gives the fallback no sooner than a
 running one). It reads the VIP's proof again after the wait and stays
 read only if the VIP is gone. Writes meanwhile get error 1290, not OK.
+When no replica came in the 30 s and the node has no doubt, follow ends
+the hold of keel#413 before `read_only` goes off, as the watch's fallback
+does (keel#426): it sets the drop-in's values and turns semi-synchronous
+replication off and on. Then the node takes writes alone, as it says.
+Before, the hold stayed, and a commit waited until the next watch's
+fallback (one watch interval and 30 s more). In doubt the hold stays
+(keel#420).
 A promoted replica does not wait: its old primary is the replica to
 be, and it is gone or rejoins later.
 
@@ -310,7 +317,10 @@ fences the server as below and leaves the role as it is. Follow reads
 the mark again just before `read_only`, after it holds the commits and
 takes READ_ONLY ADMIN: a doubt that ended meanwhile is not fenced
 (keel#409). The server takes writes again at the next confirmed
-renewal. `wait_no_slave = ON`
+renewal. In doubt it is no
+replica: the commits stay held (keel#413) and `sync_binlog` stays 1;
+only a replica's follow puts the replica's values and wakes the commits
+an old holder held (keel#420). `wait_no_slave = ON`
 does not help: a new primary has no replica yet, and its first write
 would wait for the whole timeout.
 

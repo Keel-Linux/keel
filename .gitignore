@@ -9,6 +9,8 @@ debian/files
 debian/keel/
 debian/*.debhelper.log
 debian/*.substvars
+debian/*.debhelper
+debian/debhelper-build-stamp
 .coverage
 .coverage*
 
