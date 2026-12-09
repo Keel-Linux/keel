@@ -423,6 +423,46 @@ class TestTheController(WithEtcd):
         self.turn(0)
         self.assertTrue(self.carried(0))
 
+    def test_the_failed_renewals_are_said_once_one_counts(self):
+        """keel#429: after a gap, one line with each failed attempt's
+        time from the last renewal that counted, its length and why"""
+        self.promote(0)
+        self.sleep(vipetcd.RENEW)
+        self.turn(0)
+        self.kv.refuse = "keepalive"
+        for _ in range(3):
+            self.sleep(vipetcd.RENEW)
+            self.turn(0)
+        self.assertNotIn("failed attempt", self.text(0))
+        self.kv.refuse = None
+        self.sleep(vipetcd.RENEW)
+        self.turn(0)
+        lines = [one for one in self.said[0] if "failed attempt" in one]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("renewed at +8.0 s after 3 failed attempt(s):"
+                      " +2.0 s (0.0 s, keep-alive: ", lines[0])
+        self.assertIn("+6.0 s", lines[0])
+        self.sleep(vipetcd.RENEW)
+        self.turn(0)
+        self.assertEqual(len([one for one in self.said[0]
+                              if "failed attempt" in one]), 1)
+
+    def test_only_the_first_failed_attempts_are_named(self):
+        self.promote(0)
+        self.sleep(vipetcd.RENEW)
+        self.turn(0)
+        self.kv.refuse = "keepalive"
+        with mock.patch.object(vipetcd, "MISSED_SHOWN", 2):
+            for _ in range(4):
+                self.sleep(vipetcd.RENEW)
+                self.turn(0)
+            self.kv.refuse = None
+            self.sleep(vipetcd.RENEW)
+            self.turn(0)
+        line = next(one for one in self.said[0] if "failed attempt" in one)
+        self.assertIn("after 4 failed attempt(s)", line)
+        self.assertIn(", and 2 more (keel#429)", line)
+
     def test_a_holder_with_no_confirmed_renewal_marks_its_doubt(self):
         """keel#195: on a cut MariaDB holder a write that waits for the
         replica returns OK when the dump thread to it ends, about 12.6 s
