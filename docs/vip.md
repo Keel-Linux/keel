@@ -264,8 +264,12 @@ check of the pair's VIP now: at boot, at each VIP change and at each
 watch run. It asks the other members only when its newest claim is its
 own and the VIP is not on `wg0`. A newer claim is taken, and the server
 follows the holder in the same run. If a peer answers and none knows a
-newer claim, the holder carries the VIP again. A node without
-`database.server` still learns only from `keel vip check`.
+newer claim, the holder carries the VIP again. If the VIP lands on
+`wg0` while the asks wait for a peer that does not answer (the promote
+of a `cloud_simple` pair writes its claim before it carries the VIP),
+follow stops waiting: the carry proves the claim, and the server turns
+writable in that run, not after the channel's timeouts (keel#428). A
+node without `database.server` still learns only from `keel vip check`.
 
 ## With etcd: the lease is the fence
 

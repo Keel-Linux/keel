@@ -1,3 +1,17 @@
+keel (0.23.168) unstable; urgency=medium
+
+  * keel#428: in a cloud_simple pair, the promote writes the new claim
+    before it carries the VIP. A follow that started in that gap asked
+    the other members for a newer claim (keel#154) and waited the
+    channel's timeouts for the dead old primary; the VIP landed
+    meanwhile, and the new holder stayed read only until the asks ended
+    (15.26 s in CI run 1350, 9 misses of the 3 s budget in a week). The
+    asks now run in a thread, and follow stops waiting when the VIP is
+    on wg0, which proves the claim. Only the carry makes the server
+    writable, so an early end takes nothing.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 09:17:12 +0000
+
 keel (0.23.167) unstable; urgency=medium
 
   * keel#409: follow reads the doubt of the holder's lease again after
