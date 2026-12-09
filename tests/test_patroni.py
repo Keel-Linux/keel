@@ -17,7 +17,8 @@ from keel.mesh import etcdconf
 from keel.spec import validate_patroni as vp
 from keel.spec.validate_database import validate_database
 from keel.system import dbpatroni, dbwatch, patroniconf, patronirole
-from keel.system.actions import Attempt, Note, Refuse, Run, WriteFile
+from keel.system.actions import (Attempt, Note, Refuse, RemoveFile, Run,
+                                 WriteFile)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CALLBACK = os.path.join(HERE, "..", "patroni", "patroni-callback")
@@ -495,9 +496,28 @@ class TestLocalGateway(unittest.TestCase):
         actions = self.actions(self.observe())
         self.assertNotIn(restart, self.runs(actions))
         self.assertIn(reload, self.runs(actions))
-        self.assertIn("next start", actions[-1].summary)
+        self.assertIn("first apply that finds it a replica",
+                      actions[-1].summary)
+        self.assertIn(dbpatroni.RESTART_PENDING, self.written(actions))
         os.remove(os.path.join(self.root, "var/lib/keel/role"))
         self.assertNotIn(restart, self.runs(self.actions(self.observe())))
+        # a later apply, the file now keel's: the restart still waits
+        # while the copy leads, and comes when it is a replica
+        self.touch("etc/patroni/main.yml", patroniconf.render(
+            patroni_mapping(self.secret), "s3cret", "s3cret", True, [A1],
+            local_gateway=True))
+        self.touch(dbpatroni.RESTART_PENDING, "x\n")
+        self.touch("var/lib/keel/role", "role=primary\n")
+        actions = self.actions(self.observe())
+        self.assertNotIn(restart, self.runs(actions))
+        self.assertIn("still leads", actions[-1].summary)
+        self.touch("var/lib/keel/role", "role=replica\n")
+        actions = self.actions(self.observe())
+        self.assertIn(restart, self.runs(actions))
+        self.assertIn(dbpatroni.RESTART_PENDING,
+                      [one.path for one in actions
+                       if isinstance(one, RemoveFile)])
+        os.remove(os.path.join(self.root, dbpatroni.RESTART_PENDING))
         # the same hosts: a reload, as before
         self.touch("etc/patroni/main.yml", patroniconf.render(
             patroni_mapping(self.secret), "old", "old", True, [A1],

@@ -32,8 +32,9 @@ runs for it. Patroni does them. What keel does, each apply:
   reload does not change Patroni's etcd hosts (Patroni 4.0.7 reloads
   only the user and the password of etcd), so when the hosts change
   keel restarts a replica's Patroni. A leader's Patroni is not
-  restarted, as that moves the leader: keel reloads it and says that
-  the new hosts apply at its next start;
+  restarted, as that moves the leader: keel reloads it, records that a
+  restart waits (RESTART_PENDING), and restarts it at the first apply
+  that finds it a replica;
 - on a VM, loads softdog and gives /dev/watchdog to postgres, so that
   Patroni can arm it; in a container, nothing (0101, "Form A");
 - makes /run/keel/patroni for the callback of a role change
@@ -60,6 +61,7 @@ from keel.system.actions import (
     MakeDir,
     Note,
     Refuse,
+    RemoveFile,
     Run,
     Step,
     WriteFile,
@@ -84,6 +86,9 @@ DROP_IN_TEXT = ("# Written by keel (decision 0101)\n[Unit]\n"
                 "Wants=network-online.target\n\n[Service]\n"
                 "Restart=always\nRestartSec=5s\n")
 STATE_DIR = "var/lib/keel/database"
+# Patroni's etcd hosts changed while this copy led: restart it when it
+# is a replica (keel issue 410)
+RESTART_PENDING = f"{STATE_DIR}/patroni-restart"
 HAPROXY_BIN = "usr/sbin/haproxy"
 GATEWAY = "keel-patroni-gateway.service"
 GATEWAY_UNIT = f"etc/systemd/system/{GATEWAY}"
@@ -220,7 +225,8 @@ def observe_patroni(root: str, doc: dict,
         drop_in=_read(root, DROP_IN),
         nonlocal_bind=_read(root, dbpostgres.NONLOCAL_BIND_LIVE),
         present=frozenset(path for path in (STATE_DIR, conf.ROLE_DIR,
-                                            SOFTDOG_LOADED) if exists(path)),
+                                            SOFTDOG_LOADED, RESTART_PENDING)
+                          if exists(path)),
         files={path: _read(root, path)
                for path in (TMPFILES, SOFTDOG_LOAD, WATCHDOG_RULE,
                             conf.GATEWAY_CONF, GATEWAY_UNIT)},
@@ -298,6 +304,8 @@ def plan_patroni(state: PatroniState | None,
                            f"start {unit}"))
     elif changed:
         actions += _reload(state, unit, text)
+    elif RESTART_PENDING in have:
+        actions += _pending(state, unit)
     else:
         actions.append(Note(f"unchanged ({unit} runs with keel's file)"))
     return [Step(FIELD, tuple(actions))]
@@ -354,14 +362,33 @@ def _reload(state: PatroniState, unit: str, text: str) -> list:
         return [Run(("systemctl", "reload", unit),
                     f"reload {unit}: its file changed")]
     if state.role == dbpair.REPLICA:
-        return [Run(("systemctl", "restart", unit),
-                    f"restart {unit}: its etcd hosts changed, which a"
-                    " reload does not apply")]
-    return [Run(("systemctl", "reload", unit),
+        return _restart(state, unit)
+    return [WriteFile(RESTART_PENDING, "the etcd hosts of Patroni changed"
+                      " while this copy led (keel issue 410)\n", 0o600,
+                      None, f"write /{RESTART_PENDING}: a restart waits"),
+            Run(("systemctl", "reload", unit),
                 f"reload {unit}: its file changed"),
             Note(f"{unit} leads or its role is not known: its new etcd"
-                 " hosts apply at its next start. Restart it after a"
-                 " switchover (keel issue 410)")]
+                 " hosts apply when it restarts. keel restarts it at the"
+                 " first apply that finds it a replica (keel issue 410)")]
+
+
+def _restart(state: PatroniState, unit: str) -> list:
+    actions: list = [Run(("systemctl", "restart", unit),
+                         f"restart {unit}: its etcd hosts changed, which a"
+                         " reload does not apply")]
+    if RESTART_PENDING in state.present:
+        actions.append(RemoveFile(RESTART_PENDING,
+                                  f"remove /{RESTART_PENDING}"))
+    return actions
+
+
+def _pending(state: PatroniState, unit: str) -> list:
+    """A restart that waited since this copy led"""
+    if state.role == dbpair.REPLICA:
+        return _restart(state, unit)
+    return [Note(f"{unit} still leads: its new etcd hosts apply when it"
+                 " restarts (keel issue 410)")]
 
 
 def _watchdog(state: PatroniState) -> list:

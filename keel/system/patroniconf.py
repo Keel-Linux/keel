@@ -211,7 +211,8 @@ def gateway_text(patroni: dict) -> str:
     are backups, used one at a time in that order, so all of Patroni's
     streams go to one member (etcd's auth tokens are of one member).
     The values are those of the real test of 2026-12-08: a check each
-    second, two failed checks take a gateway out in about 2 s, and a
+    second with a time limit of 2 s, and two failed checks take a
+    gateway out (6 s after a stop or a freeze of etcd, measured); and a
     1 h idle time, since with 60 s Patroni's watch broke each minute"""
     scope = str(patroni["scope"])
     lines = [
