@@ -40,9 +40,10 @@ from keel.system import dbmariadb as mariadb
 
 # the state of a commit that waits for the replica's ACK
 WAIT_STATE = "Waiting for semi-sync ACK from slave"
-# one constant text: the hold, the status, the replicas, the commits that
-# wait for an ACK now, the milliseconds the oldest of them waited, and
-# read_only: one client each FALLBACK_POLL_S
+# one constant text, nothing spliced in (WAIT_STATE is written out; a
+# unit test keeps the two in step): the hold, the status, the replicas,
+# the commits that wait for an ACK now, the milliseconds the oldest of
+# them waited, and read_only: one client each FALLBACK_POLL_S
 SQL = (
     "SELECT @@rpl_semi_sync_master_wait_no_slave,"
     " (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS"
@@ -52,7 +53,7 @@ SQL = (
     " (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS"
     " WHERE VARIABLE_NAME = 'RPL_SEMI_SYNC_MASTER_WAIT_SESSIONS'),"
     " (SELECT COALESCE(MAX(TIME_MS), 0) FROM information_schema.PROCESSLIST"
-    f" WHERE STATE = '{WAIT_STATE}'),"
+    " WHERE STATE = 'Waiting for semi-sync ACK from slave'),"
     " @@read_only"
 )
 QUESTION = mariadb.QUIET_CLIENT + ("--execute", SQL)
