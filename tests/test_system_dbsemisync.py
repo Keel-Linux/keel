@@ -30,6 +30,7 @@ class Server:
         self.held, self.on = held, on
         self.clients, self.waiting = clients, waiting
         self.oldest_ms = oldest_ms
+        self.read_only = "0"
         self.dumps: list[str] = []
         self.sent: list[str] = []
 
@@ -46,7 +47,7 @@ class Server:
             return subprocess.CompletedProcess(
                 argv, 0, "".join(f"{one}\n" for one in self.dumps), "")
         out = (f"{self.held}\t{self.on}\t{self.clients}\t{self.waiting}"
-               f"\t{self.oldest_ms}\n")
+               f"\t{self.oldest_ms}\t{self.read_only}\n")
         return subprocess.CompletedProcess(argv, 0, out, "")
 
 
@@ -68,6 +69,25 @@ class TestTheRead(unittest.TestCase):
         found = dbsemisync.parse("1\tON\t0\t2\t12345\n")
         self.assertEqual(found.oldest_s, 12.345)
         self.assertEqual(dbsemisync.parse("1\tON\t1\t0").oldest_s, 0.0)
+
+    def test_the_sixth_column_is_read_only(self):
+        self.assertFalse(dbsemisync.parse("1\tON\t1\t0\t0\t0").read_only)
+        self.assertTrue(dbsemisync.parse("1\tON\t1\t0\t0\t1").read_only)
+        self.assertIsNone(dbsemisync.parse("1\tON\t1\t0\t0").read_only)
+        self.assertIsNone(dbsemisync.parse("1\tON\t1\t0\t0\tx"))
+
+    def test_a_quiet_holder_costs_one_client(self):
+        calls = []
+        server = Server(held="1", clients=1)
+
+        def counted(argv, **kwargs):
+            calls.append(argv)
+            return server(argv, **kwargs)
+        with mock.patch("keel.mesh.vip.unconfirmed", return_value=False):
+            dbwatch._hold(tempfile.mkdtemp(), dbpair.PairState(
+                VIP, "a", "b", "fd00::2", "primary", None), {}, print,
+                counted, {})
+        self.assertEqual(len(calls), 1)
 
     def test_the_question_asks_the_state_of_a_waiting_commit(self):
         self.assertIn(dbsemisync.WAIT_STATE, dbsemisync.SQL)
@@ -294,12 +314,8 @@ class TestTheFallbackCommand(unittest.TestCase):
     def run_it(self, role="primary", read_only=False, engine="mariadb",
                held=(True, None)):
         pair = dbpair.PairState(VIP, "a", "b", "fd00::2", role, None)
-        asked = []
-
-        def server(argv, **kwargs):
-            asked.append(argv[-1])
-            return subprocess.CompletedProcess(
-                argv, 0, "1\n" if read_only else "0\n", "")
+        server = Server(held="1")
+        server.read_only = "1" if read_only else "0"
         doc = {"database": {"server": {"engine": engine}}}
         with mock.patch("keel.system.dbwatch.Node") as node, \
                 mock.patch("keel.system.dbwatch.dbpair.observe_pair",
@@ -309,8 +325,9 @@ class TestTheFallbackCommand(unittest.TestCase):
             node.return_value.document.return_value = doc
             code = dbwatch.fallback(self.root, "/spec", self.lines.append,
                                     self.lines.append, server)
-        if asked:
-            self.assertEqual(asked, ["SELECT @@read_only"])
+        if hold.called:
+            # the caller's read goes to the hold: one client a quiet run
+            self.assertEqual(hold.call_args.args[-1].read_only, False)
         return code, hold
 
     def test_a_writable_holder_is_held_and_falls_back(self):

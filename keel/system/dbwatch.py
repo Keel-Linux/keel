@@ -530,17 +530,19 @@ def _semi_sync_mariadb(root: str, pair: dbpair.PairState, reading,
 
 
 def _hold(root: str, pair: dbpair.PairState, state: dict, out, runner,
-          doc: dict | None) -> tuple[bool, str | None]:
+          doc: dict | None, first=None) -> tuple[bool, str | None]:
     """keel#413 on a writable holder: the hold engaged once the replica
     is caught up, and the fallback to asynchronous commits after
     dbsemisync.FALLBACK_S of held commits that wait, only while this node
     carries the VIP with no doubt. Whether the commits are held now, and
     since when they wait"""
     from keel.system import dbsemisync
-    said = dbsemisync.hold(runner)
+    # one read when nothing changes: `first` is the caller's, if any
+    first = first or dbsemisync.read(runner)
+    said = dbsemisync.hold(runner, first)
     if said:
         out(f"database watch: {said}")
-    found = dbsemisync.read(runner)
+    found = dbsemisync.read(runner) if said else first
     if found is None or not found.held:
         return False, None
     if not found.waits():
@@ -662,18 +664,15 @@ def fallback(root: str, spec: str, out: Callable[[str], None],
     pair = dbpair.observe_pair(root, doc)
     if pair is None or pair.role != dbpair.PRIMARY:
         return exits.OK
-    # one question, not the whole reading of keel.inspect.collect (it
-    # lists the sockets: 0.7 s each run on a real node)
-    try:
-        done = runner(list(mariadb.QUIET_CLIENT + (
-            "--execute", "SELECT @@read_only")), capture_output=True,
-            text=True, check=False)
-    except OSError:
-        return exits.OK
-    if done.returncode != 0 or (done.stdout or "").strip() != "0":
+    # one question, read_only with the hold's columns, not the whole
+    # reading of keel.inspect.collect (it lists the sockets: 0.7 s each
+    # run on a real node)
+    from keel.system import dbsemisync
+    found = dbsemisync.read(runner)
+    if found is None or found.read_only is not False:
         return exits.OK
     state = _read_state(root)
-    _held, since = _hold(root, pair, state, out, runner, doc)
+    _held, since = _hold(root, pair, state, out, runner, doc, found)
     # the start of the wait kept for the watch; written only when it
     # changed, so a quiet holder writes nothing each FALLBACK_POLL_S
     if since != state.get("since"):

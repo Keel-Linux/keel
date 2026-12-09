@@ -41,7 +41,8 @@ from keel.system import dbmariadb as mariadb
 # the state of a commit that waits for the replica's ACK
 WAIT_STATE = "Waiting for semi-sync ACK from slave"
 # one constant text: the hold, the status, the replicas, the commits that
-# wait for an ACK now, and the milliseconds the oldest of them waited
+# wait for an ACK now, the milliseconds the oldest of them waited, and
+# read_only: one client each FALLBACK_POLL_S
 SQL = (
     "SELECT @@rpl_semi_sync_master_wait_no_slave,"
     " (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS"
@@ -51,7 +52,8 @@ SQL = (
     " (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS"
     " WHERE VARIABLE_NAME = 'RPL_SEMI_SYNC_MASTER_WAIT_SESSIONS'),"
     " (SELECT COALESCE(MAX(TIME_MS), 0) FROM information_schema.PROCESSLIST"
-    f" WHERE STATE = '{WAIT_STATE}')"
+    f" WHERE STATE = '{WAIT_STATE}'),"
+    " @@read_only"
 )
 QUESTION = mariadb.QUIET_CLIENT + ("--execute", SQL)
 # how long the oldest held commit waits for an absent or silent replica
@@ -81,6 +83,8 @@ class Semi:
     waiting: int
     # seconds the oldest commit that waits for an ACK waited, 0 for none
     oldest_s: float = 0.0
+    # the server's read_only, None when the answer did not say
+    read_only: bool | None = None
 
     def caught_up(self) -> bool:
         """A replica connected, and the status ON: MariaDB turns it on
@@ -95,18 +99,24 @@ class Semi:
 
 def parse(text: str) -> Semi | None:
     columns = text.strip().split("\t")
-    if len(columns) not in (4, 5) or not all(one.strip() for one in columns):
+    if len(columns) not in (4, 5, 6) or \
+            not all(one.strip() for one in columns):
         return None
     held, status, clients, waiting = (one.strip() for one in columns[:4])
     if not clients.isdigit() or not waiting.isdigit():
         return None
     try:
-        oldest = float(columns[4]) / 1000 if len(columns) == 5 else 0.0
+        oldest = float(columns[4]) / 1000 if len(columns) >= 5 else 0.0
     except ValueError:
         return None
+    read_only = None
+    if len(columns) == 6:
+        if columns[5].strip() not in ("0", "1"):
+            return None
+        read_only = columns[5].strip() == "1"
     return Semi(held=held.upper() in ("1", "ON"), on=status.upper() == "ON",
                 clients=int(clients), waiting=int(waiting),
-                oldest_s=max(oldest, 0.0))
+                oldest_s=max(oldest, 0.0), read_only=read_only)
 
 
 def read(runner=subprocess.run) -> Semi | None:
@@ -161,10 +171,11 @@ def reconnect_replicas(runner=subprocess.run) -> str:
     return send("".join(f"KILL CONNECTION {one};\n" for one in ids), runner)
 
 
-def hold(runner=subprocess.run) -> str | None:
+def hold(runner=subprocess.run, found: Semi | None = None) -> str | None:
     """The hold engaged on a holder whose replica is caught up; what to
-    say, or None when there is nothing to do"""
-    found = read(runner)
+    say, or None when there is nothing to do. `found` is a read made
+    just before, or None to read now"""
+    found = found or read(runner)
     if found is None or found.held or not found.caught_up():
         return None
     problem = send(mariadb.SEMI_SYNC_HOLD, runner)
