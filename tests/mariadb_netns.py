@@ -1093,15 +1093,20 @@ def replica_away(report: dict, pids: list[int]) -> None:
         agent_send, "A", "Rpl_semi_sync_master_status")
     # keel#413: the commits are held, so a write with no replica gets no
     # OK; the watch lets the holder commit alone after FALLBACK_S
+    held_at = time.time()
     report["k270_held_write"] = agent_send(
         "A", f"sql-short INSERT INTO {APP_DB}.t (v, at) VALUES"
         " ('held', 0)", 60)
     report["k270_semi_held"] = agent_send("A", "semisync")
     # keel#409: with the fallback's service, a write after the cut gets
-    # its OK about FALLBACK_S after the oldest held commit began
+    # its OK about FALLBACK_S after the oldest held commit began. That
+    # commit is the held write: the time from the cut also holds the
+    # wait for the server to drop the replica's connection (24 s seen in
+    # CI), which is not the fallback's
     resumed = agent_send("A", insert, 60)
     report["k409_resume"] = {"code": resumed.get("code"),
                              "err": str(resumed.get("err"))[:200],
+                             "after_held_s": round(time.time() - held_at, 2),
                              "after_cut_s": round(time.time() - cut_at, 2)}
     agent_send("A", "watch")
     time.sleep(dbsemisync.FALLBACK_S + 2)
