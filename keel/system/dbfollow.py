@@ -807,12 +807,24 @@ def _primary(root: str, state: DatabaseState, found: Followed,
         found.say("drained and promoted: this node replicates from nobody"
                   " and takes writes")
     elif read_only:
-        if not _replica_back(runner, sleep):
-            found.say(NO_REPLICA.format(wait=REPLICA_WAIT))
+        alone = not _replica_back(runner, sleep)
         why = may_write()
         if why:
             found.say(why)
             return False
+        if alone:
+            # keel#426: the wait for the replica took the watch's
+            # FALLBACK_S, so the hold of keel#413 ends here, as the
+            # watch's fallback ends it. Kept, a commit waited until the
+            # next watch's fallback. In doubt (keel#420) the hold stays:
+            # may_write() said why above
+            problem = _send(runner, mariadb.SEMI_SYNC_FALLBACK)
+            if problem:
+                found.fail(f"the hold of the commits could not be ended"
+                           f" before the server takes writes alone:"
+                           f" {problem}")
+                return True
+            found.say(NO_REPLICA.format(wait=REPLICA_WAIT))
         # nothing replicates here, so nothing is applied: a client of
         # its own, just before read_only OFF
         problem = _send(runner, mariadb.HOLDER_DURABLE)
