@@ -12,6 +12,14 @@ permissions:
   contents: read
 
 jobs:
+  # The netns jobs (slots-group: netns) take one of 2 slots of the runner
+  # VM before they run (keel-linux/.github bin/ci-slot, keel#352): with
+  # the netns jobs of two pull requests at once the CPU pressure rose
+  # from 4 % to 24 %, and a CPU-bound step of the product went from 0.9 s
+  # to 2.45 s, past a 3 s budget. Each of their timeouts has 150 minutes
+  # more for the wait: the 10 jobs are about 140 minutes of work, so a
+  # job can wait for about 70 minutes, and twice that with two pull
+  # requests at once.
   tests:
     uses: keel-linux/.github/.github/workflows/github-test-python.yml@main
     with:
@@ -37,7 +45,9 @@ jobs:
   mesh:
     uses: keel-linux/.github/.github/workflows/lxc-trixie.yml@main
     with:
-      timeout: 30
+      timeout: 180
+      slots-group: netns
+      slots: 2
       run: |
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends python3-pytest \
@@ -56,7 +66,9 @@ jobs:
   etcd:
     uses: keel-linux/.github/.github/workflows/lxc-trixie.yml@main
     with:
-      timeout: 20
+      timeout: 170
+      slots-group: netns
+      slots: 2
       run: |
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends python3-pytest \
@@ -77,7 +89,9 @@ jobs:
     uses: keel-linux/.github/.github/workflows/lxc-trixie.yml@main
     with:
       systemd: true
-      timeout: 30
+      timeout: 180
+      slots-group: netns
+      slots: 2
       run: |
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends python3-pytest \
@@ -95,7 +109,9 @@ jobs:
     uses: keel-linux/.github/.github/workflows/lxc-trixie.yml@main
     with:
       systemd: true
-      timeout: 30
+      timeout: 180
+      slots-group: netns
+      slots: 2
       run: |
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends python3-pytest \
@@ -131,7 +147,9 @@ jobs:
     uses: keel-linux/.github/.github/workflows/lxc-trixie.yml@main
     with:
       systemd: true
-      timeout: 30
+      timeout: 180
+      slots-group: netns
+      slots: 2
       run: |
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends python3-pytest \
@@ -155,7 +173,9 @@ jobs:
     uses: keel-linux/.github/.github/workflows/lxc-trixie.yml@main
     with:
       systemd: true
-      timeout: 40
+      timeout: 190
+      slots-group: netns
+      slots: 2
       run: |
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends python3-pytest \
@@ -179,7 +199,9 @@ jobs:
     uses: keel-linux/.github/.github/workflows/lxc-trixie.yml@main
     with:
       systemd: true
-      timeout: 35
+      timeout: 185
+      slots-group: netns
+      slots: 2
       run: |
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends python3-pytest \
@@ -203,7 +225,9 @@ jobs:
     uses: keel-linux/.github/.github/workflows/lxc-trixie.yml@main
     with:
       systemd: true
-      timeout: 35
+      timeout: 185
+      slots-group: netns
+      slots: 2
       run: |
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends python3-pytest \

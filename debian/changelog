@@ -7,6 +7,26 @@ keel (0.23.170) unstable; urgency=medium
     the gap but not the controller's own attempts. Nothing else changes.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 14:30:00 +0000
+keel (0.23.169) unstable; urgency=medium
+
+  * A database seed says what it does while it runs. The first pairing of
+    a Nextcloud replica across the design link took 19 minutes with no
+    line: 504 s to dump the primary (139 tables, a few round trips each
+    at 250 ms; 0.6 s on the primary itself) and 580 s to load the copy
+    on a disk at about 220 ms per fsync (about nine fsyncs per table).
+    keel spec apply (the role hook) held the sync lock meanwhile and
+    showed nothing on the console of the first boot; the runner's own
+    apply gave up on the sync lock after 600 s ("did not let it go"),
+    and the commissioning took the node for stuck. The dump and the
+    load of a MariaDB seed, and pg_basebackup's copy of a PostgreSQL
+    standby, now say when they start, every 30 s that they still run (with the size
+    of the dump so far) and how long they took, in the journal and on a
+    terminal; a process that waits for the lock of the replication says
+    every 30 s which step holds it (keel.system.dbprogress). A waiter of
+    the sync lock says the step too, and goes on waiting past its 600 s
+    while a database step on the node still runs, up to 7 hours.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 13:30:00 +0000
 
 keel (0.23.168) unstable; urgency=medium
 

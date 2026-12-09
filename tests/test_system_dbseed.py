@@ -171,6 +171,31 @@ class SeedTestCase(unittest.TestCase):
         return os.listdir(os.path.join(self.root, "var/tmp"))
 
 
+class TestTheCopySaysItsSteps(SeedTestCase):
+    """The Nextcloud seed of 2026-12-09 ran 19 minutes with no line: the
+    dump and the load say when they start and end, and the mark that a
+    waiting process reads is gone after the seed"""
+
+    def test_the_dump_and_the_load_are_said_and_the_mark_cleared(self):
+        # Arrange
+        runner = Runner()
+        lines: list[str] = []
+
+        # Act
+        with mock.patch.object(dbseed.dbprogress, "say", lines.append):
+            self.assertIsNone(self.seed(runner))
+
+        # Assert
+        what = f"database seed from [{HOST}]:3306"
+        self.assertEqual(lines[0], f"{what}: the dump of the primary starts")
+        self.assertTrue(lines[1].startswith(
+            f"{what}: the dump of the primary done in"), lines)
+        self.assertEqual(lines[2], f"{what}: the load of the copy starts")
+        self.assertTrue(lines[3].startswith(
+            f"{what}: the load of the copy done in"), lines)
+        self.assertIsNone(dbseed.dbprogress.read(self.root))
+
+
 class TestTheCopy(SeedTestCase):
     def test_a_reachable_primary_is_copied_then_replicated_from(self):
         runner = Runner()

@@ -93,6 +93,10 @@ BUSY_WAIT = 5.0
 BUSY = ("busy: a keel spec apply or another keel mesh change holds this"
         " node's sync lock; send it again in a minute")
 LOCK_POLL = 1.0
+# the longest a sync lock's waiter goes on waiting while the holder's
+# database step says it runs (keel.system.dbprogress): the lock of the
+# replication's own wait (keel.system.dbreadonly.REPLICATION_WAIT)
+SEED_LOCK_WAIT = 25200.0
 
 
 @dataclass
@@ -150,24 +154,41 @@ def sync_lock(root: str, wait: float, what: str = "keel mesh sync",
     if reentrant and held_here(root):
         yield True
         return
+    from keel.system import dbprogress
     invites.ensure(root)
     fd = os.open(path(root, SYNC_LOCK), os.O_RDWR | os.O_CREAT, FILE_MODE)
     try:
-        deadline = clock() + wait
-        said = False
+        began = clock()
+        deadline = began + wait
+        said = None
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                left = deadline - clock()
+                now = clock()
+                # a database step on this node that still runs and says
+                # so (a seed across the design link: 19 minutes on
+                # 2026-12-09, which the holder, keel spec apply, waited
+                # for) is not a holder that does not let go: the wait
+                # goes on while the step runs, up to SEED_LOCK_WAIT
+                step = dbprogress.read(root)
+                if step and now - began < SEED_LOCK_WAIT:
+                    deadline = max(deadline, now + LOCK_POLL)
+                left = deadline - now
                 if left <= 0:
                     yield False
                     return
-                if say and not said:
+                if say and said is None:
                     say(f"{what} waits at most {wait:g} s for the sync lock,"
                         f" which {holder(root)} holds")
-                    said = True
+                    said = now
+                elif say and step and \
+                        now - said >= dbprogress.HEARTBEAT_S:
+                    say(f"{what} waits {now - began:.0f} s for the sync"
+                        f" lock, which {holder(root)} holds; on this node"
+                        f" meanwhile, {step}")
+                    said = now
                 time.sleep(min(LOCK_POLL, left))
         os.ftruncate(fd, 0)
         os.pwrite(fd, f"{what} (pid {os.getpid()}, since"

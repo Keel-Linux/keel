@@ -51,6 +51,7 @@ from dataclasses import dataclass
 from contextlib import contextmanager
 
 from keel.system import dbaccounts
+from keel.system import dbprogress
 from keel.system import dbgtid
 from keel.system import dbmariadb as mariadb
 
@@ -155,11 +156,13 @@ def seed(root: str, action, runner=subprocess.run) -> str | None:
                 action.options
             )
             return _seed(directory, os.path.join(root, DATADIR), options,
-                         action, runner)
+                         action, runner, root)
     except OSError as e:
         # Not KEPT: the error may come after the drop, reading the copy.
         return f"cannot seed from [{action.host}]:{action.port}:" \
             f" {e.strerror or e}"
+    finally:
+        dbprogress.clear(root)
 
 
 def reach(
@@ -200,8 +203,10 @@ class Reach:
 
 def _seed(
     directory: str, datadir: str, options: str, action, runner,
+    root: str = "/",
 ) -> str | None:
     where = {"host": action.host, "port": action.port}
+    what = f"database seed from [{action.host}]:{action.port}"
     problem = _privileges(options, action.host, action.port, runner)
     if problem:
         return f"{problem}; {KEPT}"
@@ -209,7 +214,9 @@ def _seed(
     if problem:
         return f"{problem}; {KEPT}"
     dump = os.path.join(directory, DUMP)
-    problem = _dump(options, dump, runner)
+    problem = dbprogress.watched(
+        root, what, "the dump of the primary",
+        lambda: _dump(options, dump, runner), written=dump)
     if problem:
         return DUMP_FAILED.format(detail=problem, **where) + f"; {KEPT}"
     position = gtid_position(_tail(dump))
@@ -242,8 +249,11 @@ def _seed(
         return STOP_FAILED.format(
             drop=", ".join(action.drop) or "nothing", detail=problem
         )
-    with open(dump, "rb") as fob:
-        problem = _run(runner, LOAD_CLIENT, stdin=fob)
+    def load() -> str:
+        with open(dump, "rb") as fob:
+            return _run(runner, LOAD_CLIENT, stdin=fob)
+
+    problem = dbprogress.watched(root, what, "the load of the copy", load)
     if problem:
         return LOAD_FAILED.format(detail=problem, **where)
     if copy:
