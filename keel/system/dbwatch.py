@@ -564,6 +564,11 @@ def _hold(root: str, pair: dbpair.PairState, state: dict, out, runner,
         # first sight of the wait
         waited = max(_waited(since), found.oldest_s)
     if waited < dbsemisync.FALLBACK_S:
+        # keel#409: with a replica connected, a wait shorter than half
+        # the fallback's is a round trip or a few retransmissions, and it
+        # is said only from there; each 5 s said "0 s" on a real pair
+        if found.clients >= 1 and waited < dbsemisync.FALLBACK_S / 2:
+            return True, since
         out(f"database watch: the commits wait for the replica"
             f" ({int(waited)} s of {dbsemisync.FALLBACK_S} s before the"
             " fallback to asynchronous commits)")

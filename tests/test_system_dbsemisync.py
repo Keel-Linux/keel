@@ -89,6 +89,30 @@ class TestTheRead(unittest.TestCase):
                 counted, {})
         self.assertEqual(len(calls), 1)
 
+    def _said(self, server):
+        lines = []
+        with mock.patch("keel.mesh.vip.unconfirmed", return_value=False):
+            dbwatch._hold(tempfile.mkdtemp(), dbpair.PairState(
+                VIP, "a", "b", "fd00::2", "primary", None), {},
+                lines.append, server, {})
+        return lines
+
+    def test_a_round_trip_wait_with_a_replica_says_nothing(self):
+        """keel#409, seen on a real pair: each 5 s some commit waits one
+        round trip, and "0 s of 10 s" filled the journal 131 times in
+        25 min"""
+        self.assertEqual(self._said(Server(held="1", waiting=1,
+                                           oldest_ms=3000)), [])
+
+    def test_a_wait_of_half_the_fallback_is_said(self):
+        lines = self._said(Server(held="1", waiting=1, oldest_ms=6000))
+        self.assertEqual(len(lines), 1)
+        self.assertIn("6 s of 10 s", lines[0])
+
+    def test_a_wait_with_no_replica_is_said_at_once(self):
+        lines = self._said(Server(held="1", clients=0, waiting=1))
+        self.assertEqual(len(lines), 1)
+
     def test_the_question_asks_the_state_of_a_waiting_commit(self):
         self.assertIn(dbsemisync.WAIT_STATE, dbsemisync.SQL)
         self.assertIn("information_schema.PROCESSLIST", dbsemisync.SQL)
