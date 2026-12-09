@@ -545,12 +545,22 @@ def _hold(root: str, pair: dbpair.PairState, state: dict, out, runner,
         return False, None
     if not found.waits():
         return True, None
-    since = state.get("since")
-    # a start from before a gap in the runs (a frozen or stopped node)
-    # is not this wait's: it starts again now
-    if not since or _waited(str(state.get("at") or "")) > HOLD_GAP_S:
-        since = _stamp(_now())
-    waited = _waited(since)
+    if found.clients >= 1:
+        # keel#409: with a replica connected, only the server's oldest
+        # waiting commit says how long a wait lasted. Under a steady load
+        # some commit waits one round trip at almost every run, and a
+        # start kept from run to run grew to 34 s on a healthy pair
+        since = None
+        waited = found.oldest_s
+    else:
+        since = state.get("since")
+        # a start from before a gap in the runs (a frozen or stopped
+        # node) is not this wait's: it starts again now
+        if not since or _waited(str(state.get("at") or "")) > HOLD_GAP_S:
+            since = _stamp(_now())
+        # the server's oldest held commit can be older than this run's
+        # first sight of the wait
+        waited = max(_waited(since), found.oldest_s)
     if waited < dbsemisync.FALLBACK_S:
         out(f"database watch: the commits wait for the replica"
             f" ({int(waited)} s of {dbsemisync.FALLBACK_S} s before the"
@@ -561,7 +571,7 @@ def _hold(root: str, pair: dbpair.PairState, state: dict, out, runner,
         out(f"database watch: no fallback to asynchronous commits: {why};"
             " the commits wait (keel#413)")
         return True, since
-    problem = dbsemisync.send(mariadb.SEMI_SYNC_FALLBACK, runner)
+    problem = _fall_back(root, pair, doc, runner)
     if problem:
         out(f"database watch: the fallback to asynchronous commits failed:"
             f" {problem}")
@@ -569,6 +579,81 @@ def _hold(root: str, pair: dbpair.PairState, state: dict, out, runner,
     out(f"database watch: no replica acknowledged for {int(waited)} s:"
         " the commits fall back to asynchronous (keel#413)")
     return False, None
+
+
+def _fall_back(root: str, pair: dbpair.PairState, doc: dict | None,
+               runner) -> str:
+    """The fallback's statements, under the lock of the replication: a
+    follow that fences this node in doubt holds it, and a wake of the
+    held commits then would acknowledge them alone. The doubt and the VIP
+    are read again under the lock. Why it was not done, or ''"""
+    import fcntl
+    from keel.system import dbreadonly
+    from keel.system import dbsemisync
+    if dbreadonly.holds_replication_lock(root):
+        why = _no_fallback(root, pair, doc)
+        return why or _fallback_statements(runner)
+    path = os.path.join(root, dbreadonly.REPLICATION_LOCK)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return "keel database follow runs; the next run tries again"
+        why = _no_fallback(root, pair, doc)
+        return why or _fallback_statements(runner)
+    finally:
+        os.close(fd)
+
+
+def _fallback_statements(runner) -> str:
+    """The drop-in's values, the master side off and on (it wakes the
+    commits that wait), then the replicas connect again, so the ACK
+    receiver reads them (keel#409)"""
+    from keel.system import dbsemisync
+    return dbsemisync.send(mariadb.SEMI_SYNC_FALLBACK, runner) or \
+        dbsemisync.reconnect_replicas(runner)
+
+
+def fallback(root: str, spec: str, out: Callable[[str], None],
+             err: Callable[[str], None], runner=subprocess.run) -> int:
+    """keel database fallback, what keel-database-fallback.timer runs
+    every dbsemisync.FALLBACK_POLL_S (keel#409): on a writable MariaDB
+    holder only, the hold engaged and its fallback, as keel database
+    watch does them, so a cut replica stops the writes for about
+    FALLBACK_S, not up to one more watch interval. The alert of the
+    fallback stays the watch's"""
+    try:
+        doc = Node(root, spec).document()
+    except (NodeError, ValueError) as e:
+        err(f"database fallback: {e}")
+        return exits.APPLY_FAILED
+    from keel.system import dbpatroni
+    from keel.system.dbstate import declared_server
+    server = declared_server(doc)
+    if dbpatroni.patroni_spec(doc) is not None or not server or \
+            str(server.get("engine") or "mariadb") != "mariadb":
+        return exits.OK
+    pair = dbpair.observe_pair(root, doc)
+    if pair is None or pair.role != dbpair.PRIMARY:
+        return exits.OK
+    reading = next((one.engine.reading() for one in database_servers(
+        Tree(root)) if one.engine.name == "mariadb"), None)
+    if reading is None or reading.read_only.value is not False:
+        return exits.OK
+    state = _read_state(root)
+    _held, since = _hold(root, pair, state, out, runner, doc)
+    # the start of the wait kept for the watch; written only when it
+    # changed, so a quiet holder writes nothing each FALLBACK_POLL_S
+    if since != state.get("since"):
+        record = {key: value for key, value in state.items()
+                  if key != "since"}
+        if since:
+            record["since"] = since
+        record.setdefault("at", _stamp(_now()))
+        _write_state(root, record)
+    return exits.OK
 
 
 def _no_fallback(root: str, pair: dbpair.PairState,

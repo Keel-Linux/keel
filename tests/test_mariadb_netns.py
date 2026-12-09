@@ -263,6 +263,15 @@ class TestAMariadbPairOnAPoorNetwork(unittest.TestCase):
         self.assertFalse(after.get("held"), {
             key: found.get(key) for key in (
                 "k270_semi_after", "k270_fallback_watch")})
+        # keel#409: the fallback's timer lets a write after the cut end
+        # in OK within the lease's time; a fence of the holder in doubt
+        # ends it with an error instead (keel#195)
+        from keel.mesh import vip
+        resume = found["k409_resume"]
+        print(f"k409 resume {resume}", file=sys.stderr)
+        if "ERROR 1290" not in resume["err"]:
+            self.assertEqual(resume["code"], 0, resume)
+            self.assertLess(resume["after_cut_s"], vip.TTL + 10, resume)
         # after the fallback a write ends in OK, or the fence ends it
         self.assertLess(found["k270_writes"][0]["took_s"], 30,
                         found["k270_writes"])

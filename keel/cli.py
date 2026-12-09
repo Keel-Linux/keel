@@ -250,6 +250,16 @@ def build_parser() -> argparse.ArgumentParser:
     add_common_options(watch_parser)
     add_root_option(watch_parser, "watch the database of")
     watch_parser.set_defaults(handler="keel.commands.database_watch")
+    fallback_parser = database_actions.add_parser(
+        "fallback",
+        help="on a writable MariaDB holder, let the held commits go on"
+        " alone once the oldest waited the fallback's time with no doubt"
+        " of the lease; what keel-database-fallback.timer runs (root,"
+        " keel#409)",
+    )
+    add_common_options(fallback_parser)
+    add_root_option(fallback_parser, "let the commits go on in")
+    fallback_parser.set_defaults(handler="keel.commands.database_fallback")
     hold_parser = database_actions.add_parser(
         "hold-files",
         help="at a stop of the primary of a pair, wait until the replica has"

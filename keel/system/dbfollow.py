@@ -149,9 +149,10 @@ PROOF_POLL = 0.2
 # how long a holder that is read only and replicates from nobody (its
 # server restarted, or fenced) waits for its replica before it takes
 # writes (keel#242): with wait_no_slave OFF a commit with no replica
-# connected is acknowledged with no copy. The semi-synchronous timeout,
-# so a restarted primary does that no sooner than a running one does
-REPLICA_WAIT = mariadb.SEMI_SYNC_TIMEOUT_MS / 1000
+# connected is acknowledged with no copy. The fallback's wait of a held
+# holder (keel#409), so a restarted primary does that no sooner than a
+# running one does
+REPLICA_WAIT = float(dbsemisync.FALLBACK_S)
 REPLICA_POLL = 0.5
 SEMI_SYNC_QUESTION = mariadb.QUIET_CLIENT + (
     "--execute", "SHOW GLOBAL STATUS WHERE Variable_name IN"
@@ -825,8 +826,8 @@ def _primary(root: str, state: DatabaseState, found: Followed,
             found.say(why)
             return False
         if alone:
-            # keel#426: the wait for the replica took the watch's
-            # FALLBACK_S, so the hold of keel#413 ends here, as the
+            # keel#426: the wait for the replica took the fallback's
+            # FALLBACK_S (REPLICA_WAIT), so the hold of keel#413 ends here, as the
             # watch's fallback ends it. Kept, a commit waited until the
             # next watch's fallback. In doubt (keel#420) the hold stays:
             # may_write() said why above

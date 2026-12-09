@@ -16,18 +16,21 @@ and the longest timeout. A commit then ends only with the replica's ACK,
 or with an error when keel fences the server. keel database follow and
 keel database watch engage the hold when they see the replica caught up.
 
-The fallback is keel database watch's act (keel.system.dbwatch), as for
-the PostgreSQL pair (0054): after FALLBACK_S of commits that wait, and
-only while this node carries the VIP on the overlay with no doubt of its
+The fallback is keel's act (keel.system.dbwatch), as for the PostgreSQL
+pair (0054): once the oldest held commit waited FALLBACK_S, and only
+while this node carries the VIP on the overlay with no doubt of its
 lease (keel#195). A thawed holder has neither: the kernel removed the VIP
-when its lifetime ended. The fallback sends SEMI_SYNC_BACK, so the
-waiting commits end, and the alert of the fallback goes out.
+when its lifetime ended. keel database fallback, run by
+keel-database-fallback.timer every FALLBACK_POLL_S, and keel database
+watch make it (keel#409). The fallback sends SEMI_SYNC_FALLBACK, so the
+waiting commits end, and makes the replicas connect again, so the ACK
+receiver reads them. The watch sends the alert of the fallback.
 
 What is left: a holder that fell back acknowledges writes alone until
 its replica is caught up again, as before this change, and the alert
 says so. A restart of the holder's server takes the values of the pair
-drop-in (wait_no_slave OFF) until the next follow or watch, at most one
-watch interval (30 s).
+drop-in (wait_no_slave OFF) until the next follow, watch or fallback
+run, at most FALLBACK_POLL_S.
 """
 
 import subprocess
@@ -35,8 +38,10 @@ from dataclasses import dataclass
 
 from keel.system import dbmariadb as mariadb
 
-# one constant text: the hold, the status, the replicas and the commits
-# that wait for an ACK now
+# the state of a commit that waits for the replica's ACK
+WAIT_STATE = "Waiting for semi-sync ACK from slave"
+# one constant text: the hold, the status, the replicas, the commits that
+# wait for an ACK now, and the milliseconds the oldest of them waited
 SQL = (
     "SELECT @@rpl_semi_sync_master_wait_no_slave,"
     " (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS"
@@ -44,13 +49,24 @@ SQL = (
     " (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS"
     " WHERE VARIABLE_NAME = 'RPL_SEMI_SYNC_MASTER_CLIENTS'),"
     " (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS"
-    " WHERE VARIABLE_NAME = 'RPL_SEMI_SYNC_MASTER_WAIT_SESSIONS')"
+    " WHERE VARIABLE_NAME = 'RPL_SEMI_SYNC_MASTER_WAIT_SESSIONS'),"
+    " (SELECT COALESCE(MAX(TIME_MS), 0) FROM information_schema.PROCESSLIST"
+    f" WHERE STATE = '{WAIT_STATE}')"
 )
 QUESTION = mariadb.QUIET_CLIENT + ("--execute", SQL)
-# how long commits wait for an absent or silent replica before keel
-# database watch lets the holder commit alone: the PostgreSQL pair's
-# (keel.system.dbwatch.SYNC_FALLBACK_S) and the engine's old timeout
-FALLBACK_S = mariadb.SEMI_SYNC_TIMEOUT_MS // 1000
+# how long the oldest held commit waits for an absent or silent replica
+# before keel lets the holder commit alone (keel#409). The safety is the
+# lease, not this wait: the fallback comes only while this node carries
+# the VIP with a lease the majority confirmed (keel.system.dbwatch.
+# _no_fallback). So the wait is the shortest one that a healthy replica
+# never reaches: on the design link (250 ms, 25 ms jitter, 2 % loss) the
+# longest commit of a healthy pair took 3.0 s in 1732 commits (the
+# real pair of keel#409, 2026-12-09), and 10 s also covers four
+# retransmissions in a row of a lost ACK (0.45 + 0.9 + 1.8 + 3.6 s). With keel-database-fallback.timer (every
+# FALLBACK_POLL_S) writes go on within FALLBACK_S + FALLBACK_POLL_S after
+# a cut of the replica, inside the VIP lease's TTL (keel.mesh.vip.TTL)
+FALLBACK_S = 10
+FALLBACK_POLL_S = 5
 HELD_SAID = ("every commit waits for the replica's ACK, with no fallback"
              " of the engine (keel#413)")
 
@@ -63,6 +79,8 @@ class Semi:
     on: bool
     clients: int
     waiting: int
+    # seconds the oldest commit that waits for an ACK waited, 0 for none
+    oldest_s: float = 0.0
 
     def caught_up(self) -> bool:
         """A replica connected, and the status ON: MariaDB turns it on
@@ -77,13 +95,18 @@ class Semi:
 
 def parse(text: str) -> Semi | None:
     columns = text.strip().split("\t")
-    if len(columns) != 4 or not all(one.strip() for one in columns):
+    if len(columns) not in (4, 5) or not all(one.strip() for one in columns):
         return None
-    held, status, clients, waiting = (one.strip() for one in columns)
+    held, status, clients, waiting = (one.strip() for one in columns[:4])
     if not clients.isdigit() or not waiting.isdigit():
         return None
+    try:
+        oldest = float(columns[4]) / 1000 if len(columns) == 5 else 0.0
+    except ValueError:
+        return None
     return Semi(held=held.upper() in ("1", "ON"), on=status.upper() == "ON",
-                clients=int(clients), waiting=int(waiting))
+                clients=int(clients), waiting=int(waiting),
+                oldest_s=max(oldest, 0.0))
 
 
 def read(runner=subprocess.run) -> Semi | None:
@@ -109,6 +132,33 @@ def send(statements: str, runner=subprocess.run) -> str:
         return (done.stderr or "").strip()[-300:] or \
             f"exit {done.returncode}"
     return ""
+
+
+# the dump threads of the replicas that are connected (keel#409)
+DUMP_SQL = ("SELECT ID FROM information_schema.PROCESSLIST"
+            " WHERE COMMAND = 'Binlog Dump'")
+DUMP_QUESTION = mariadb.QUIET_CLIENT + ("--execute", DUMP_SQL)
+
+
+def reconnect_replicas(runner=subprocess.run) -> str:
+    """keel#409: after the turn off and on of the master side, MariaDB's
+    ACK receiver does not read a replica that stayed connected (a real
+    pair: the next commits waited 14 s and 7 s, four went on with no
+    copy). Ending the replicas' dump threads makes each one connect
+    again, and its ACKs are read. Why it failed, or ''"""
+    try:
+        done = runner(list(DUMP_QUESTION), capture_output=True, text=True,
+                      check=False)
+    except OSError as e:
+        return str(e)
+    if done.returncode != 0:
+        return (done.stderr or "").strip()[-300:] or \
+            f"exit {done.returncode}"
+    ids = [one.strip() for one in (done.stdout or "").split()
+           if one.strip().isdigit()]
+    if not ids:
+        return ""
+    return send("".join(f"KILL CONNECTION {one};\n" for one in ids), runner)
 
 
 def hold(runner=subprocess.run) -> str | None:

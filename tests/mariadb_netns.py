@@ -129,6 +129,8 @@ class Follower:
         # thread and file descriptor) orders the two. On one thread a
         # follow waited for a whole watch run (7 to 16 s seen in CI)
         threading.Thread(target=self.watching, daemon=True).start()
+        # keel-database-fallback.timer (keel#409), every FALLBACK_POLL_S
+        threading.Thread(target=self.falling_back, daemon=True).start()
 
     def stamp(self) -> float:
         found = 0.0
@@ -154,6 +156,19 @@ class Follower:
     def watching(self) -> None:
         while not self.stop.wait(WATCH_EVERY):
             self.watch()
+
+    def falling_back(self) -> None:
+        from keel.system import dbsemisync, dbwatch
+        while not self.stop.wait(dbsemisync.FALLBACK_POLL_S):
+            said: list[str] = []
+            try:
+                dbwatch.fallback(self.root, self.path, said.append,
+                                 said.append)
+            except Exception as e:  # the case says it, the thread goes on
+                said.append(f"fallback: {e!r}")
+            if any("fall back" in one or "failed" in one for one in said):
+                self.log.append(f"{time.time():.3f} fallback: {said}")
+                print(self.log[-1], file=sys.stderr, flush=True)
 
     def follow(self, why: str, seen: float | None = None) -> dict:
         """`seen` is when the VIP's state change was seen: the log says
@@ -1067,6 +1082,7 @@ def replica_away(report: dict, pids: list[int]) -> None:
     wait_until(lambda: clients() == "1", 120, 1)
     agent_send("A", "watch")
     seen = len(HOOKS["alerts"])
+    cut_at = time.time()
     vip_netns.leg("to2", "100%")
     sh("tc", "qdisc", "replace", "dev", "uplink", "root", "netem", "loss",
        "100%", pid=pids[1])
@@ -1081,6 +1097,12 @@ def replica_away(report: dict, pids: list[int]) -> None:
         "A", f"sql-short INSERT INTO {APP_DB}.t (v, at) VALUES"
         " ('held', 0)", 60)
     report["k270_semi_held"] = agent_send("A", "semisync")
+    # keel#409: with the fallback's timer, a write after the cut gets
+    # its OK about FALLBACK_S after the oldest held commit began
+    resumed = agent_send("A", insert, 60)
+    report["k409_resume"] = {"code": resumed.get("code"),
+                             "err": str(resumed.get("err"))[:200],
+                             "after_cut_s": round(time.time() - cut_at, 2)}
     agent_send("A", "watch")
     time.sleep(dbsemisync.FALLBACK_S + 2)
     report["k270_fallback_watch"] = agent_send("A", "watch")

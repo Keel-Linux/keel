@@ -789,6 +789,19 @@ def database_watch(args) -> int:
     return dbwatch.main(args)
 
 
+def database_fallback(args) -> int:
+    import sys
+    from keel import system
+    from keel.system import dbwatch
+    root = getattr(args, "root", ROOT_DEFAULT)
+    refusal = system.needs_root(root, "database fallback")
+    if refusal:
+        error(refusal)
+        return exits.APPLY_NEEDS_ROOT
+    return dbwatch.fallback(os.path.abspath(root), args.spec, print,
+                            lambda line: print(line, file=sys.stderr))
+
+
 def database_hold_files(args) -> int:
     import sys
     from keel import system
