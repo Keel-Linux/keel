@@ -20,6 +20,7 @@ import subprocess
 import sys
 import unittest
 
+import netns_budget
 import wgtools
 from test_etcd_netns import etcd_dir
 from test_mariadb_netns import SCRATCH
@@ -104,7 +105,8 @@ class TestACloudSimplePairFailsOver(unittest.TestCase):
         self.assertAlmostEqual(found["promote_started_s"], 2.0, delta=0.5)
         after_promote = found["first_ok_after_s"] - found["promote_started_s"]
         self.assertLess(after_promote, TARGET_S, found)
-        self.assertLess(found["writable_after_carried_s"], 3.0, found)
+        netns_budget.within(self, "writable after carried",
+                            found["writable_after_carried_s"], 3.0, found)
 
     def test_no_acknowledged_row_is_lost(self):
         self.assertEqual(self.found["acked_missing"], [],

@@ -26,6 +26,7 @@ import subprocess
 import sys
 import unittest
 
+import netns_budget
 import wgtools
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -138,7 +139,8 @@ class TestThreeMembersOnAPoorNetwork(unittest.TestCase):
         # and 20.1 s and 21.1 s with the deepest backoff at 4 and 5.25 %
         # loss on the link: raft's catch-up under loss, not a stalled
         # stream. 30 s keeps the long stalls out and the loss in.
-        self.assertLess(self.found["rejoined_s"], 30, self.found)
+        netns_budget.within(self, "etcd rejoin", self.found["rejoined_s"],
+                            30, self.found)
         self.assertEqual(self.found["leader_after_heal"],
                          self.found["leader_at_formation"])
         # pre-vote: the member that came back raised no term
