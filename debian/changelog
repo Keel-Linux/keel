@@ -30,6 +30,26 @@ keel (0.23.167) unstable; urgency=medium
 
  -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 06:00:00 +0000
 
+keel (0.23.166) unstable; urgency=medium
+
+  * keel#410: a Patroni copy that is no etcd voter has no gateway of its
+    own. Patroni read etcd's version from the first host only when it
+    started and exited when that host was down (8 restarts in 90 s with
+    the voter of its centre down), and after a failure it stayed on a
+    gateway in the other centre. With haproxy installed, keel now starts
+    keel-patroni-gateway.service on such a copy, a local TCP proxy on
+    [::1]:23780 that sends to the nearest gateway that answers /health
+    and moves back when it is healthy again, and writes it as Patroni's
+    only etcd host. A reload does not change Patroni's etcd hosts, so
+    keel restarts a replica's Patroni when they change. A leader's
+    Patroni is reloaded, and keel restarts it at the first apply that
+    finds it a replica (/var/lib/keel/database/patroni-restart).
+    Without haproxy, Patroni keeps the remote gateways, and apply and
+    keel diff end with a refusal that names apt-get install haproxy:
+    haproxy comes with the Patroni path only, and keel only suggests it.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 05:00:00 +0000
+
 keel (0.23.165) unstable; urgency=medium
 
   * etcd: on the first boot of cloud_advanced over a slow link, Monit

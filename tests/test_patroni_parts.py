@@ -581,7 +581,9 @@ class TestPatroniPlanAsksTheCertificate(unittest.TestCase):
             patroni=mapping("a1"), listen=(A1,), installed=True,
             container=True, current=None, drop_in=None, main_start=None,
             enabled=False, cert_present=False,
-            replication_password="r", etcd_password="e")
+            replication_password="r", etcd_password="e",
+            # a copy that is no voter needs haproxy (keel issue 410)
+            haproxy=True)
         steps = dbpatroni.plan_patroni(base, "/spec.yaml")
         actions = steps[0].actions
         self.assertFalse(any(isinstance(one, Refuse) for one in actions))
