@@ -1945,6 +1945,34 @@ class TestTheHolderInDoubt(FollowTestCase):
         self.assertTrue(os.path.exists(os.path.join(
             self.all[0].root, dbfollow.SEMI_SYNC_HELD)))
 
+    def test_a_doubt_that_ends_before_the_fence_is_not_fenced(self):
+        """keel#409: the doubt is read again after the hold and the lock,
+        which take time on a loaded node; a doubt that ended meanwhile
+        does not make the holder read only"""
+        self.pair_nodes()
+        self.mark(0)
+        server = Server()
+        real = dbreadonly.lock
+
+        def lock(root, runner):
+            self.mark(0, False)
+            return real(root, runner)
+
+        with mock.patch.object(dbreadonly, "lock", side_effect=lock):
+            found = self.follow(0, server)
+        self.assertIsNone(found.problem, found.lines)
+        text = "".join(server.sent)
+        self.assertNotIn("SET GLOBAL read_only = ON", text)
+        # the commits stay held for the replica (keel#413)
+        self.assertNotIn("rpl_semi_sync_master_wait_no_slave = OFF", text)
+        self.assertTrue(any("ended before the fence" in one
+                            for one in found.lines), found.lines)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.all[0].root, dbfollow.SEMI_SYNC_HELD)))
+        # what the lock took, the rest of the run gave back
+        self.assertLess(text.index("REVOKE READ_ONLY ADMIN"),
+                        text.index("GRANT READ_ONLY ADMIN"))
+
     def test_in_doubt_the_holder_keeps_the_hold_it_took(self):
         """keel#420: the follow that fences a holder in doubt held the
         commits and then, through the replica's statements, put

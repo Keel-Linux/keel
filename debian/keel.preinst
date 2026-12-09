@@ -30,7 +30,7 @@ set -e
 marker=${KEEL_UPGRADE_MARKER:-/run/keel/upgrading}
 timers="keel-mesh-sync.timer keel-mesh-etcd.timer keel-database-watch.timer keel-database-dump.timer keel-database-position.timer keel-firewall-watch.timer"
 oneshots="keel-mesh-sync.service keel-mesh-etcd.service keel-database-watch.service keel-database-dump.service keel-firewall-watch.service"
-daemons="keel-database-position.service"
+daemons="keel-database-position.service keel-database-fallback.service"
 
 # the oneshot services that run now
 running() {

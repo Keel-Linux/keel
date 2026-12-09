@@ -223,13 +223,18 @@ itself. A replica, and a fresh holder that has no replica yet, keep the
 values of the drop-in: a replica's own apply would otherwise wait on its
 commits, and a fresh holder takes writes at once after a failover.
 
-`keel database watch` makes the fallback, as for the PostgreSQL pair
-(0054): when the held commits have waited 30 s (no replica connected,
-or one that does not acknowledge), it sets the drop-in's values again
-and turns `rpl_semi_sync_master_enabled` off and on. A commit that
+`keel database fallback` and `keel database watch` make the fallback,
+as for the PostgreSQL pair (0054): when the oldest held commit has
+waited 10 s (`keel.system.dbsemisync.FALLBACK_S`; no replica connected,
+or one that does not acknowledge), they set the drop-in's values again
+and turn `rpl_semi_sync_master_enabled` off and on. A commit that
 already waits keeps the timeout it began with, and the binary log orders
 later commits behind it, so the new values alone release nothing; the
-turn off wakes the waiting commits. Then the fallback alert goes out. A node that stops being the holder does the
+turn off wakes the waiting commits. The turn off also stops MariaDB's
+ACK receiver, and a replica that stays connected is not read again: on
+a real pair the next commits waited 14 s and 7 s, and four went on with
+no copy. So the fallback then ends the replicas' dump threads, and each
+replica connects again (keel#409). Then the fallback alert goes out. A node that stops being the holder does the
 same in its first follow as a replica (keel#413), after read_only and the
 kill of the clients: else a commit it held waits on, and a reseed's
 `DROP DATABASE` waits behind it for its metadata lock (498 s in a real
@@ -241,10 +246,32 @@ before a gap of more than 75 s between two runs of the watch starts
 again. When the replica is caught up again, the watch holds the commits
 again.
 
+**How long the writes stop** (keel#409). The wait is counted from the
+server's oldest waiting commit (`information_schema.PROCESSLIST`, the
+state "Waiting for semi-sync ACK from slave"), not from the first run
+that sees it. With a replica connected only that commit counts: under
+a steady load some commit waits one round trip at almost every run,
+and a start kept from run to run grew to 34 s and made a healthy pair
+fall back. `keel-database-fallback.service` is one process on every
+node that runs `keel database fallback` every 5 s (a new run of keel
+each 5 s took 1.2 s of CPU); a node whose role file does not say
+primary reads nothing more, and it acts only on the writable MariaDB
+holder.
+So after a cut of the replica the writes go on within about 10 s + 5 s,
+inside the VIP lease's TTL of 20 s. Before, they stopped for about 65 s
+(30 s counted from the watch's first sight, and the watch runs every
+30 s). The safety is the lease, not the wait: the fallback comes only
+while this node carries the VIP with a lease the majority confirmed. 10
+s is the shortest wait that a healthy replica does not reach: on the
+design link (250 ms, 25 ms jitter, 2 % loss) the longest of 1732
+commits of a healthy pair took 3.0 s, and 10 s also covers four
+retransmissions in a row of a lost ACK. A holder that restarted waits
+the same 10 s for its replica (keel#242).
+
 What is left: a holder that fell back acknowledges writes alone, as
 below, until its replica is caught up. A restart of the holder's server
-takes the drop-in's values until the next follow or watch, at most one
-watch interval. The position record of the holder (keel#271) says
+takes the drop-in's values until the next follow, watch or fallback
+run, at most 5 s. The position record of the holder (keel#271) says
 `alone` only when a commit can be acknowledged with no copy: a held
 holder with no replica is not alone.
 
@@ -291,11 +318,11 @@ kill, follow turned `read_only` off at 2.0 s, a write was acknowledged
 at 2.7 s, and the cut came before the replica connected. So follow,
 on a holder that is read only and replicates from nobody, waits until
 `Rpl_semi_sync_master_clients` is 1 or more and
-`Rpl_semi_sync_master_status` is `ON`, for 30 s at most (the timeout,
-so a primary that comes back gives the fallback no sooner than a
-running one). It reads the VIP's proof again after the wait and stays
+`Rpl_semi_sync_master_status` is `ON`, for 10 s at most (the fallback's
+wait, so a primary that comes back gives the fallback no sooner than a
+running one; keel#409). It reads the VIP's proof again after the wait and stays
 read only if the VIP is gone. Writes meanwhile get error 1290, not OK.
-When no replica came in the 30 s and the node has no doubt, follow ends
+When no replica came in the 10 s and the node has no doubt, follow ends
 the hold of keel#413 before `read_only` goes off, as the watch's fallback
 does (keel#426): it sets the drop-in's values and turns semi-synchronous
 replication off and on. Then the node takes writes alone, as it says.
@@ -313,8 +340,11 @@ to that replica ends (`wait_no_slave = OFF`). With
 when the holder's lease has had no renewal that the majority confirmed
 for 6 s, the controller marks its doubt ([docs/vip.md](vip.md), "The
 holder's doubt"). `keel-database-follow.path` starts follow, which
-fences the server as below and leaves the role as it is. The server
-takes writes again at the next confirmed renewal. In doubt it is no
+fences the server as below and leaves the role as it is. Follow reads
+the mark again just before `read_only`, after it holds the commits and
+takes READ_ONLY ADMIN: a doubt that ended meanwhile is not fenced
+(keel#409). The server takes writes again at the next confirmed
+renewal. In doubt it is no
 replica: the commits stay held (keel#413) and `sync_binlog` stays 1;
 only a replica's follow puts the replica's values and wakes the commits
 an old holder held (keel#420). `wait_no_slave = ON`
