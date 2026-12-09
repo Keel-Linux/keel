@@ -311,12 +311,16 @@ class TestPlan(unittest.TestCase):
             os.makedirs(os.path.join(self.root, path), exist_ok=True)
         steps = dbpatroni.plan_patroni(self.observe())
         self.assertEqual(steps[0].changes, 0, steps[0].actions)
-        actions = list(steps[0].actions)
+        # a1 is no etcd voter and has no haproxy here: the run ends with
+        # the refusal of keel issue 410 (TestLocalGateway), after the rest
+        actions = [one for one in steps[0].actions
+                   if not isinstance(one, Refuse)]
         self.assertTrue(isinstance(actions[-1], Note))
         self.assertFalse(any(isinstance(one, Run) and one.argv[1:] == (
             "daemon-reload",) for one in actions))
         self.touch(conf.path, "old")
-        actions = self.actions(self.observe())
+        actions = [one for one in self.actions(self.observe())
+                   if not isinstance(one, Refuse)]
         self.assertEqual(actions[-1].argv,
                          ("systemctl", "reload", "patroni@main.service"))
 
@@ -469,13 +473,26 @@ class TestLocalGateway(unittest.TestCase):
             "etc/patroni/main.yml"])["etcd3"]["hosts"][0], f"[{A2}]:2378")
 
     def test_without_haproxy_patroni_keeps_the_gateways_and_keel_says_so(self):
+        """The decision on keel issue 410: haproxy comes with the Patroni
+        path only. A copy that is no voter and lacks it still converges
+        with the remote gateways, and the last action refuses, so apply
+        and keel diff exit with a mismatch that names the package"""
         os.remove(os.path.join(self.root, dbpatroni.HAPROXY_BIN))
         actions = self.actions(self.observe())
         self.assertNotIn(patroniconf.GATEWAY_CONF, self.written(actions))
-        self.assertTrue(any(isinstance(one, Note) and "410" in one.summary
-                            for one in actions))
+        self.assertIsInstance(actions[-1], Refuse)
+        self.assertIn("apt-get install haproxy", actions[-1].summary)
+        self.assertIn("410", actions[-1].summary)
         self.assertEqual(yaml.safe_load(self.written(actions)[
             "etc/patroni/main.yml"])["etcd3"]["hosts"][0], f"[{A2}]:2378")
+
+    def test_a_voter_without_haproxy_needs_no_haproxy(self):
+        os.remove(os.path.join(self.root, dbpatroni.HAPROXY_BIN))
+        mapping = {**patroni_mapping(self.secret), "name": "a2"}
+        actions = self.actions(dbpatroni.observe_patroni(
+            self.root, doc_with(mapping, self.secret), True))
+        self.assertFalse(any(isinstance(one, Refuse) for one in actions),
+                         actions)
 
     def test_new_etcd_hosts_restart_a_replica_and_not_a_leader(self):
         # an upgrade: Patroni runs with the remote gateways

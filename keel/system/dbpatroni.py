@@ -24,7 +24,10 @@ runs for it. Patroni does them. What keel does, each apply:
   starts keel-patroni-gateway.service, the local gateway of Patroni
   (keel.system.patroniconf, keel issue 410), before Patroni's file names
   it, and restarts it after its file or the client certificate changed.
-  Without haproxy Patroni keeps the remote gateways, and keel says so;
+  Without haproxy Patroni keeps the remote gateways, and the run ends
+  with a refusal that names the package, so apply and keel diff exit
+  with a mismatch. haproxy comes with the Patroni path only, never with
+  a plain PostgreSQL node (the decision on keel issue 410);
 - writes /etc/patroni/<scope>.yml (keel.system.patroniconf), 0600, owned
   by postgres, and starts `patroni@<scope>`, or reloads it when the file
   changed. Patroni takes a change of `bootstrap.dcs` only when it makes
@@ -271,11 +274,15 @@ def plan_patroni(state: PatroniState | None,
         actions.append(EnsurePatroniCert(scope, spec))
     if local:
         actions += _gateway(state)
-    elif not conf.voter(state.patroni):
-        actions.append(Note(
-            "this copy is no etcd voter and haproxy is not installed:"
-            " Patroni uses the gateways of the other copies, and does not"
-            " start while the first one is down (keel issue 410)"))
+    # the decision on keel issue 410: haproxy comes with the Patroni path
+    # only, never with a plain PostgreSQL node. A copy that is no voter
+    # and lacks it converges with the remote gateways, and the run ends
+    # with a refusal, so apply and keel diff name the missing package
+    missing = None if local or conf.voter(state.patroni) else Refuse(
+        "this copy is no etcd voter and haproxy is not installed:"
+        " Patroni uses the gateways of the other copies, and does not"
+        " start while the first one is down (keel issue 410). Install it:"
+        " apt-get install haproxy")
     actions += _main_cluster(state)
     if not state.container:
         actions += _watchdog(state)
@@ -308,6 +315,8 @@ def plan_patroni(state: PatroniState | None,
         actions += _pending(state, unit)
     else:
         actions.append(Note(f"unchanged ({unit} runs with keel's file)"))
+    if missing is not None:
+        actions.append(missing)
     return [Step(FIELD, tuple(actions))]
 
 

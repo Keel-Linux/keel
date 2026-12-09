@@ -12,7 +12,9 @@ keel (0.23.166) unstable; urgency=medium
     keel restarts a replica's Patroni when they change. A leader's
     Patroni is reloaded, and keel restarts it at the first apply that
     finds it a replica (/var/lib/keel/database/patroni-restart).
-    Without haproxy, nothing changes and keel says so.
+    Without haproxy, Patroni keeps the remote gateways, and apply and
+    keel diff end with a refusal that names apt-get install haproxy:
+    haproxy comes with the Patroni path only, and keel only suggests it.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 05:00:00 +0000
 
