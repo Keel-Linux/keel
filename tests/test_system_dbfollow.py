@@ -1947,6 +1947,9 @@ class TestTheHolderInDoubt(FollowTestCase):
                             for one in found.lines), found.lines)
         self.assertFalse(os.path.exists(os.path.join(
             self.all[0].root, dbfollow.SEMI_SYNC_HELD)))
+        # what the lock took, the rest of the run gave back
+        self.assertLess(text.index("REVOKE READ_ONLY ADMIN"),
+                        text.index("GRANT READ_ONLY ADMIN"))
 
     def test_out_of_doubt_the_holder_keeps_the_hold(self):
         """keel#413: a holder whose doubt ended goes on holding every
