@@ -292,9 +292,12 @@ class TestTheFallbackCommand(unittest.TestCase):
                held=(True, None)):
         from keel.inspect.dbreading import Reading, Value
         pair = dbpair.PairState(VIP, "a", "b", "fd00::2", role, None)
-        server = mock.Mock()
+        # the shape of keel.inspect.collect's server: reading() is its
+        # own, not its engine's (a real node found this)
+        server = mock.Mock(spec=["engine", "reading"])
+        server.engine = mock.Mock(spec=["name"])
         server.engine.name = "mariadb"
-        server.engine.reading.return_value = Reading(
+        server.reading.return_value = Reading(
             role=Value("primary"), read_only=Value(read_only),
             semi_sync=Value({}))
         doc = {"database": {"server": {"engine": engine}}}

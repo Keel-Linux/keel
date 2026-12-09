@@ -638,8 +638,8 @@ def fallback(root: str, spec: str, out: Callable[[str], None],
     pair = dbpair.observe_pair(root, doc)
     if pair is None or pair.role != dbpair.PRIMARY:
         return exits.OK
-    reading = next((one.engine.reading() for one in database_servers(
-        Tree(root)) if one.engine.name == "mariadb"), None)
+    reading = next((one.reading() for one in database_servers(Tree(root))
+                    if one.engine.name == "mariadb"), None)
     if reading is None or reading.read_only.value is not False:
         return exits.OK
     state = _read_state(root)
