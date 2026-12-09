@@ -293,27 +293,24 @@ class TestTheFallbackCommand(unittest.TestCase):
 
     def run_it(self, role="primary", read_only=False, engine="mariadb",
                held=(True, None)):
-        from keel.inspect.dbreading import Reading, Value
         pair = dbpair.PairState(VIP, "a", "b", "fd00::2", role, None)
-        # the shape of keel.inspect.collect's server: reading() is its
-        # own, not its engine's (a real node found this)
-        server = mock.Mock(spec=["engine", "reading"])
-        server.engine = mock.Mock(spec=["name"])
-        server.engine.name = "mariadb"
-        server.reading.return_value = Reading(
-            role=Value("primary"), read_only=Value(read_only),
-            semi_sync=Value({}))
+        asked = []
+
+        def server(argv, **kwargs):
+            asked.append(argv[-1])
+            return subprocess.CompletedProcess(
+                argv, 0, "1\n" if read_only else "0\n", "")
         doc = {"database": {"server": {"engine": engine}}}
         with mock.patch("keel.system.dbwatch.Node") as node, \
                 mock.patch("keel.system.dbwatch.dbpair.observe_pair",
                            return_value=pair), \
-                mock.patch("keel.system.dbwatch.database_servers",
-                           return_value=[server]), \
                 mock.patch("keel.system.dbwatch._hold",
                            return_value=held) as hold:
             node.return_value.document.return_value = doc
             code = dbwatch.fallback(self.root, "/spec", self.lines.append,
-                                    self.lines.append)
+                                    self.lines.append, server)
+        if asked:
+            self.assertEqual(asked, ["SELECT @@read_only"])
         return code, hold
 
     def test_a_writable_holder_is_held_and_falls_back(self):
