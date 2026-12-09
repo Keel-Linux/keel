@@ -1,28 +1,23 @@
 # Copyright (c) 2026 KeelLinux maintainers
-"""A time budget of a netns test, judged with the runner's load (keel#352)
+"""A time budget of a netns test, and the parts of an interval that
+the link decides (keel#352)
 
 The netns jobs measure the product's own budgets (the writes resume
-within 5 s, an etcd member rejoins within 30 s, ...). On a runner whose
-CPUs are all busy, the product misses some of them by a small margin,
-and the same code passes on the next run: the measure is then of the
-runner, not of the product.
+within 5 s, an etcd member rejoins within 30 s, ...). `within` fails a
+measure that is not under its budget, whatever the runner's load: an
+allowance for a busy runner would pass a slower product on that runner.
+Each call prints a line that starts with BUDGET_LINE, with the measure,
+the budget and the runner's CPU load in the window of the case (the
+`some total` of /proc/pressure/cpu, else the load average per CPU), so
+that the log shows every measure and its load.
 
-`within` passes a measure under its budget, as before. A measure over
-its budget passes only when the runner was starved for CPU while the
-case ran, and only up to MARGIN times the budget. Each call prints a
-line that starts with BUDGET_LINE, with the measure, the budget and the
-runner's load, so that the log shows every measure and the load of the
-runners can be compared run by run. A measure over MARGIN times the
-budget, or over the budget on a runner that was not starved, fails as
-before. The budget itself does not change: a user is promised what the
-decision notes say, and a measure on a starved runner is not one of
-the product.
-
-The window is from the import of this module, which a test module does
-before its scenario runs in setUpClass, to the check. Starved: in that
-window some task waited for a CPU for at least STARVED_PSI % of the time
-(the `total` of /proc/pressure/cpu). Without that file, the load
-average of 5 minutes is at least STARVED_LOAD per CPU.
+An interval that holds a wait for etcd is split before the check
+(keel#352, run 1352: 11.94 s of 3 s, of which a promote refused for
+7.28 s because the VIP's lease was in doubt after the kill of an etcd
+member, keel#195). `overlap` gives the time of such a wait inside the
+interval, from spans the driver sampled; the product's part keeps its
+budget, and the wait gets its own bound from etcd and the lease
+(`doubt_bound`), with the round trip the case measured.
 """
 
 import os
@@ -31,7 +26,8 @@ import time
 
 STARVED_PSI = 20.0
 STARVED_LOAD = 1.0
-MARGIN = 1.5
+# Linux's least retransmission timeout over the round trip
+RTO_MIN_S = 0.2
 BUDGET_LINE = "keel#352 budget"
 PSI = "/proc/pressure/cpu"
 
@@ -85,16 +81,53 @@ def within(case, name: str, measured: float, budget: float,
            context=None, inclusive: bool = False, psi: str = PSI,
            start: tuple = START) -> None:
     """Fail `case` unless `measured` is under `budget` (at most it, with
-    `inclusive`), or over it by less than MARGIN on a starved runner"""
+    `inclusive`); the measure and the runner's load are printed either
+    way"""
     found = load(psi, start)
     hungry = starved(found)
     under = measured < budget or (inclusive and measured == budget)
-    allowed = not under and hungry and measured < budget * MARGIN
-    verdict = "under" if under else "over, allowed" if allowed else "over"
+    verdict = "under" if under else "over"
     print(f"{BUDGET_LINE}: {name} {measured:.2f} s of {budget:g} s,"
           f" {verdict}; runner {found}, starved: {hungry}",
           file=sys.stderr, flush=True)
-    if under or allowed:
+    if under:
         return
     case.fail(f"{name}: {measured:.2f} s is not under {budget:g} s"
               f" (runner {found}, starved: {hungry}): {context}")
+
+
+def sample_doubt(spans: list, root: str, now: float) -> None:
+    """A span opens when the node marks the VIP's lease in doubt
+    (keel#195) and closes when the mark goes; the drivers sample it"""
+    from keel.mesh import vip as vipstate
+    import vip_netns
+    doubt = vipstate.unconfirmed(root, vip_netns.VIP)
+    if doubt and (not spans or spans[-1][1] is not None):
+        spans.append([now, None])
+    elif not doubt and spans and spans[-1][1] is None:
+        spans[-1][1] = now
+
+
+def overlap(spans, begin: float, end: float | None) -> float:
+    """Seconds of the spans ([on, off], off None while it lasts) inside
+    [begin, end]; 0 when the interval did not end"""
+    if end is None:
+        return 0.0
+    total = 0.0
+    for on, off in spans:
+        off = end if off is None else off
+        total += max(0.0, min(off, end) - max(on, begin))
+    return total
+
+
+def doubt_bound(rtt_s: float) -> float:
+    """The longest doubt of the VIP's lease that the link and etcd
+    explain after the loss of an etcd member: an election takes up to
+    twice the election timeout (etcd randomizes it in [T, 2T)); the
+    doubt starts DOUBT after the last confirmed renewal and ends at the
+    first confirmed one after the new leader, that is the next RENEW and
+    up to four retransmissions of its round trips"""
+    from keel.mesh import etcdconf, vipetcd
+    rto = rtt_s + RTO_MIN_S
+    return (2 * etcdconf.ELECTION_MS / 1000 + vipetcd.RENEW + 4 * rto
+            - vipetcd.DOUBT)

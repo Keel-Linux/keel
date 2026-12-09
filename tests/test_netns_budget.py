@@ -48,15 +48,15 @@ class TestBudget(unittest.TestCase):
         self.assertIn("5.10 s is not under 5 s", str(raised.exception))
         self.assertIn("starved: False", str(raised.exception))
 
-    def test_a_small_miss_on_a_starved_runner_passes_and_is_printed(self):
-        said = self.check(5.66, 35)
-        self.assertIn("case 5.66 s of 5 s, over, allowed", said)
-        self.assertIn("'psi_some_pct': 35.0", said)
+    def test_a_miss_on_a_starved_runner_fails_too_and_says_the_load(self):
+        """no allowance for a busy runner: it would pass a slower product
+        on the busy runner (keel#352, the coordinator's bar)"""
+        for measured, stalled in ((5.01, 35), (7.5, 80)):
+            with self.assertRaises(AssertionError) as raised:
+                self.check(measured, stalled)
+            self.assertIn("starved: True", str(raised.exception))
+            self.assertIn("psi_some_pct", str(raised.exception))
 
-    def test_a_large_miss_fails_on_a_starved_runner_too(self):
-        with self.assertRaises(AssertionError) as raised:
-            self.check(7.5, 80)
-        self.assertIn("starved: True", str(raised.exception))
 
     def test_the_stall_is_of_the_window_only(self):
         start = (time.monotonic() - 10, 5_000_000_000)
@@ -75,6 +75,49 @@ class TestBudget(unittest.TestCase):
         self.assertTrue(nb.starved(found))
         self.assertFalse(nb.starved({"load5_per_cpu": 0.4}))
         self.assertFalse(nb.starved({}))
+
+
+
+class TestTheDoubt(unittest.TestCase):
+    """The time the VIP's lease was in doubt (keel#195), a part of an
+    interval that the etcd link decides, not the product"""
+
+    def test_the_overlap_of_the_spans_with_an_interval(self):
+        spans = [[1.0, 3.0], [5.0, 9.0], [12.0, None]]
+        self.assertAlmostEqual(nb.overlap(spans, 2.0, 6.0), 2.0)
+        self.assertAlmostEqual(nb.overlap(spans, 0.0, 20.0), 14.0)
+        self.assertAlmostEqual(nb.overlap(spans, 3.0, 5.0), 0.0)
+        self.assertAlmostEqual(nb.overlap([], 0.0, 9.0), 0.0)
+        self.assertAlmostEqual(nb.overlap(spans, 6.0, None), 0.0)
+
+    def test_a_span_follows_the_doubt_file(self):
+        import vip_netns
+        from keel.mesh import vip
+        root, spans = tempfile.mkdtemp(), []
+        nb.sample_doubt(spans, root, 1.0)
+        mark = os.path.join(root, vip.unconfirmed_file(vip_netns.VIP)
+                            .lstrip("/"))
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
+        open(mark, "w").close()
+        nb.sample_doubt(spans, root, 2.0)
+        nb.sample_doubt(spans, root, 3.0)
+        self.assertEqual(spans, [[2.0, None]])
+        os.remove(mark)
+        nb.sample_doubt(spans, root, 4.5)
+        self.assertEqual(spans, [[2.0, 4.5]])
+
+    def test_the_doubt_bound_comes_from_etcd_and_the_lease(self):
+        """an election takes up to twice the election timeout; the doubt
+        starts DOUBT after the last confirmed renewal and ends at the
+        first one after the new leader: the next RENEW, and up to four
+        retransmissions at the measured round trip"""
+        from keel.mesh import etcdconf, vipetcd
+        bound = nb.doubt_bound(0.25)
+        rto = 0.25 + nb.RTO_MIN_S
+        self.assertAlmostEqual(
+            bound, 2 * etcdconf.ELECTION_MS / 1000 + vipetcd.RENEW
+            + 4 * rto - vipetcd.DOUBT)
+        self.assertGreater(nb.doubt_bound(0.5), bound)
 
 
 if __name__ == "__main__":

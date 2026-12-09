@@ -38,6 +38,8 @@ import sys
 import threading
 import time
 
+import netns_budget
+
 ROOT_PREFIX = "keel-vip-"
 WEBHOOK_PORT = 8099
 # the time between two watch runs in an agent (30 s on a machine)
@@ -884,6 +886,10 @@ class NewPrimary:
         self.pid, self.root, self.c_pid = pid, root, c_pid
         self.carried_at = self.writable_at = self.rerouted_at = None
         self.route_before = None
+        # keel#352: [on, off] of each doubt of the VIP's lease on this
+        # node (keel#195), which keeps the server read only for a time
+        # that etcd and the link decide
+        self.doubts: list[list] = []
         self.halt = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
 
@@ -908,6 +914,7 @@ class NewPrimary:
                 self.rerouted_at = now
             if self.writable_at is None and read_only_of(self.root) == "0":
                 self.writable_at = now
+            netns_budget.sample_doubt(self.doubts, self.root, now)
             self.halt.wait(0.2)
 
 
@@ -936,6 +943,16 @@ def downtime(writer: Writer, watched: NewPrimary, killed_at: float,
             "writable_after_carried_s": None if watched.carried_at is None
             or watched.writable_at is None
             else round(watched.writable_at - watched.carried_at, 2),
+            # keel#352: the doubt of the lease inside that interval, and
+            # inside the one to the first acknowledged write
+            "doubt_s": [[since(on), since(off)] for on, off in
+                        watched.doubts],
+            "doubt_after_carried_s": None if watched.carried_at is None
+            else round(netns_budget.overlap(
+                watched.doubts, watched.carried_at, watched.writable_at), 2),
+            "doubt_to_first_ok_s": None if watched.carried_at is None
+            else round(netns_budget.overlap(
+                watched.doubts, watched.carried_at, first_after), 2),
             "c_rerouted_s": since(watched.rerouted_at),
             # the wall time of the kill, to place the follow's log lines
             "killed_at": round(killed_at, 3),

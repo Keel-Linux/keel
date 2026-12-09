@@ -282,9 +282,15 @@ class TestAPostgresqlPairOnAPoorNetwork(unittest.TestCase):
         # of the drain (keel#215, 2 s): the bound is the 5 s of keel#148. This
         # test runs on a lossy link, where
         # that happens in some runs (4.02 s measured, 2 s of it the stall)
+        # keel#352: the doubt of B's lease after the carry is etcd's and
+        # the link's (keel#195), bounded by itself; the rest keeps 5 s
+        doubt = downtime["doubt_to_promoted_s"] or 0.0
+        netns_budget.within(
+            self, "doubt after carried", doubt, netns_budget.doubt_bound(
+                self.found["link"]["rtt_median_ms"] / 1000), downtime)
         netns_budget.within(self, "promoted after carried",
-                            downtime["promoted_s"] - downtime["carried_s"],
-                            5.0, downtime)
+                            downtime["promoted_s"] - downtime["carried_s"]
+                            - doubt, 5.0, downtime)
         # a base backup copies no slot: the new holder made the pair's
         self.assertIn("keel", found["c_b_slot"], found)
         # the expired lease: the new primary commits alone, alerted at
@@ -304,7 +310,9 @@ class TestAPostgresqlPairOnAPoorNetwork(unittest.TestCase):
         self.assertIsNotNone(downtime["first_ok_after_s"], downtime)
         netns_budget.within(self, "writes resume after carried",
                             downtime["first_ok_after_s"]
-                            - downtime["carried_s"], 5.0, downtime)
+                            - downtime["carried_s"]
+                            - (downtime["doubt_to_first_ok_s"] or 0.0),
+                            5.0, downtime)
 
     def test_e_the_old_primary_back_takes_no_write_and_is_fenced(self):
         """Back from its crash it never acknowledges a write; it is

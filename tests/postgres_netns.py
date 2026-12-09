@@ -60,6 +60,8 @@ import sys
 import threading
 import time
 
+import netns_budget
+
 ROOT_PREFIX = "keel-vip-"
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEBHOOK_PORT = 8099
@@ -981,6 +983,8 @@ class NewPrimary:
     def __init__(self, pid: int, root: str):
         self.pid, self.root = pid, root
         self.carried_at = self.promoted_at = None
+        # keel#352: [on, off] of each doubt of the VIP's lease on B
+        self.doubts: list[list] = []
         self.halt = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
 
@@ -1000,6 +1004,7 @@ class NewPrimary:
             if self.promoted_at is None and \
                     pg_ask(self.root, "SELECT pg_is_in_recovery()") == "f":
                 self.promoted_at = now
+            netns_budget.sample_doubt(self.doubts, self.root, now)
             self.halt.wait(0.2)
 
 
@@ -1027,6 +1032,16 @@ def downtime(writer: Writer, watched: NewPrimary, cut_at: float,
             "promote_took_s": round(promoted_at - promote_at, 2),
             "carried_s": since(watched.carried_at),
             "promoted_s": since(watched.promoted_at),
+            # keel#352: the doubt of the lease after the carry, up to the
+            # promote and up to the first acknowledged write
+            "doubt_s": [[since(on), since(off)] for on, off in
+                        watched.doubts],
+            "doubt_to_promoted_s": None if watched.carried_at is None
+            else round(netns_budget.overlap(
+                watched.doubts, watched.carried_at, watched.promoted_at), 2),
+            "doubt_to_first_ok_s": None if watched.carried_at is None
+            else round(netns_budget.overlap(
+                watched.doubts, watched.carried_at, first_after), 2),
             "reseeded_s": since(reseeded_at),
             "first_ok_after_reseed_s": None if reseeded_at is None
             or first_after is None else round(first_after - reseeded_at, 2),
