@@ -1,3 +1,13 @@
+keel (0.23.170) unstable; urgency=medium
+
+  * keel#429: after one or more renewals of a VIP's lease failed, the
+    controller says, at the next renewal that counts, when each failed
+    attempt started (from the last renewal that counted), how long it
+    took and why it failed, in one line. The CI runs of keel#429 showed
+    the gap but not the controller's own attempts. Nothing else changes.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 14:30:00 +0000
+
 keel (0.23.168) unstable; urgency=medium
 
   * keel#428: in a cloud_simple pair, the promote writes the new claim

@@ -115,6 +115,8 @@ DOUBT = 6.0
 # one call to this member's etcd: a renewal that takes longer is not
 # one the holder can count on
 CALL_TIMEOUT = 2.0
+# the failed attempts one line names (keel#429)
+MISSED_SHOWN = 8
 TICK = 1.0
 HOLD_TICK = 0.2
 # a lease gone this much before it was due ended early: revoked
@@ -556,6 +558,9 @@ class Controller:
         # the lease each time in `renewed` was a renewal of (keel#386)
         self.renewed_lease: dict[str, str] = {}
         self.tried: dict[str, float] = {}
+        # keel#429: the renewals that failed since the last one that
+        # counted, as (start, seconds, why); said once, when one counts
+        self.missed: dict[str, list[tuple[float, float, str]]] = {}
         # when each lease seen alive was due to expire, and when each
         # was first seen gone, on this process's clock
         self.alive: dict[str, float] = {}
@@ -686,12 +691,16 @@ class Controller:
         majority, answers after it; any error of etcd is no renewal.
         What the keys hold decides nothing here: only this node's lease,
         which no write to a key can bring back or take away."""
+        step = "keep-alive"
         try:
             client = self.client()
             ttl = client.keepalive(held.lease)
             if ttl > 0:
+                step = "read"
                 client.prefix(key_of(facts.mesh_id, held.vip, EPOCH))
-        except EtcdError:
+        except EtcdError as e:
+            self.missed.setdefault(held.vip, []).append(
+                (sent, self.clock() - sent, f"{step}: {str(e)[:80]}"))
             return True
         if ttl <= 0:
             base = self.renewed.pop(held.vip, None)
@@ -706,9 +715,26 @@ class Controller:
                 return False
             self.ops.drop(held.vip, True, "its lease is gone", held.lease)
             return False
+        self.said_missed(held.vip, sent)
         self.renewed[held.vip] = sent
         self.renewed_lease[held.vip] = held.lease
         return True
+
+    def said_missed(self, vip: str, sent: float) -> None:
+        """keel#429: when renewals failed before this one, one line with
+        the time of each attempt from the last renewal that counted, how
+        long it took and why it failed"""
+        missed = self.missed.pop(vip, None)
+        if not missed:
+            return
+        base = self.renewed.get(vip, missed[0][0])
+        tries = ", ".join(f"+{start - base:.1f} s ({took:.1f} s, {why})"
+                          for start, took, why in missed[:MISSED_SHOWN])
+        more = len(missed) - MISSED_SHOWN
+        self.err(f"vip {vip}: renewed at +{sent - base:.1f} s after"
+                 f" {len(missed)} failed attempt(s): {tries}"
+                 + (f", and {more} more" if more > 0 else "")
+                 + " (keel#429)")
 
     def following(self) -> None:
         """One turn of following etcd's keys, and of failing over"""
