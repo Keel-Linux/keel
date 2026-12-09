@@ -337,6 +337,28 @@ class TestThePrimary(FollowTestCase):
         self.assertGreaterEqual(self.monotonic() - started,
                                 dbfollow.REPLICA_WAIT)
 
+    def test_a_holder_that_takes_writes_alone_ends_the_hold_first(self):
+        """keel#426: after the wait for the replica, the holder takes
+        writes alone, as it says. The hold of keel#413 (wait_no_slave ON,
+        the longest timeout) is ended before read_only goes off; kept, a
+        commit waited until the watch's fallback, 60 s or more"""
+        self.pair_nodes()
+        turns = int(dbfollow.REPLICA_WAIT / dbfollow.REPLICA_POLL) + 1
+        server = Server(read_only="ON", clients=(0,) * turns)
+        found = self.follow(0, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertIn(mariadb.SEMI_SYNC_FALLBACK, server.sent)
+        self.assertLess(server.sent.index(mariadb.SEMI_SYNC_FALLBACK),
+                        server.sent.index("SET GLOBAL read_only = OFF;\n"))
+
+    def test_a_holder_whose_replica_is_back_keeps_the_hold(self):
+        self.pair_nodes()
+        server = Server(read_only="ON", clients=(0, 1))
+        found = self.follow(0, server)
+        self.assertIsNone(found.problem, found.lines)
+        self.assertIn("SET GLOBAL read_only = OFF;\n", server.sent)
+        self.assertNotIn(mariadb.SEMI_SYNC_FALLBACK, server.sent)
+
     def test_a_holder_that_took_its_claim_back_takes_writes(self):
         """keel#360 on MariaDB: the old holder, fenced on its own claim,
         found the other member behind it (its writes are errant there)
@@ -2094,6 +2116,11 @@ class TestTheHolderInDoubt(FollowTestCase):
         with mock.patch.object(dbfollow, "_replica_back", side_effect=back):
             found = self.follow(0, server)
         self.assertNotIn("SET GLOBAL read_only = OFF;\n", server.sent)
+        # keel#420 and keel#426: in doubt the hold stays, and the node
+        # does not say that it takes writes alone
+        self.assertNotIn(mariadb.SEMI_SYNC_FALLBACK, server.sent)
+        self.assertNotIn(dbfollow.NO_REPLICA.format(
+            wait=dbfollow.REPLICA_WAIT), found.lines)
 
     def test_a_fence_first_that_fails_is_said(self):
         self.pair_nodes()

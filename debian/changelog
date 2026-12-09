@@ -1,4 +1,4 @@
-keel (0.23.164) unstable; urgency=medium
+keel (0.23.165) unstable; urgency=medium
 
   * etcd: on the first boot of cloud_advanced over a slow link, Monit
     started etcd.service before etcd's cluster formed. The Monit file
@@ -13,7 +13,21 @@ keel (0.23.164) unstable; urgency=medium
     forms. The apply that starts etcd at the formation writes the Monit
     file with etcd in it.
 
- -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 01:30:00 +0000
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 04:00:00 +0000
+
+keel (0.23.164) unstable; urgency=medium
+
+  * keel#426: the follow of a MariaDB holder that waited 30 s for its
+    replica (keel#242), with no replica back and no doubt, said that the
+    node takes writes alone, but the hold of keel#413 stayed
+    (wait_no_slave ON, the longest timeout). Since 0.23.163 (keel#420) a
+    holder in doubt keeps the hold, so after the doubt a commit waited
+    until the next watch's fallback, one watch interval and 30 s more.
+    The netns case k270 found it on main. Now the follow ends the hold
+    (the watch's fallback statements) before read_only goes off. In doubt
+    the hold stays, and the node does not say that it takes writes alone.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 03:30:00 +0000
 
 keel (0.23.163) unstable; urgency=medium
 
