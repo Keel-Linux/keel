@@ -287,6 +287,13 @@ def database_command(here, words: list[str]) -> dict | None:
         # a client that gives up after 5 s: a held commit (keel#413)
         # gets no OK in that time
         return sql(" ".join(words[1:]), timeout=5)
+    if words[:1] == ["doubt"]:
+        # the mark of keel#195 set or cleared by hand (keel#420): the
+        # controller marks it only after DOUBT s with no renewal
+        from keel.mesh import vip as vipstate
+        from vip_netns import VIP
+        return {"changed": vipstate.mark_unconfirmed(
+            root, VIP, words[1:] == ["on"])}
     if words[:1] == ["semisync"]:
         from keel.system import dbsemisync
         found = dbsemisync.read()
@@ -778,6 +785,7 @@ def play(report: dict, pids: list[int], pairs, roots: list[str],
         " WHERE PRIVILEGE_TYPE = 'READ_ONLY ADMIN'")
     planned(report, pids, pairs, roots, "B", "k138_to_b")
     planned(report, pids, pairs, roots, "A", "k138_to_a")
+    held_in_doubt(report)
     replica_away(report, pids)
     crashed(report, pids, roots)
     lost_while_alone(report, pids, roots)
@@ -1021,6 +1029,29 @@ def promote_gone(agent_send) -> dict:
         if found.get("code") != 16 or "etcd did not answer" not in said:
             break
     return {**found, "attempts": attempts}
+
+
+def held_in_doubt(report: dict) -> None:
+    """keel#420: the holder A in doubt is read only with its commits
+    held, and once the doubt ends it takes writes with the hold still
+    on. Before, the same follow put the replica's values back"""
+    from vip_netns import agent_send, wait_until
+
+    def clients() -> str:
+        return status_value(agent_send, "A", "Rpl_semi_sync_master_clients")
+    wait_until(lambda: clients() == "1", 120, 1)
+    agent_send("A", "watch")
+    report["k420_before"] = agent_send("A", "semisync")
+    report["k420_mark"] = agent_send("A", "doubt on")
+    report["k420_follow_in_doubt"] = agent_send("A", "follow", 120)
+    report["k420_in_doubt"] = agent_send("A", "semisync")
+    report["k420_sync_binlog"] = agent_send("A", "sql SELECT @@sync_binlog")
+    agent_send("A", "doubt off")
+    report["k420_follow_after"] = agent_send("A", "follow", 120)
+    report["k420_writable_s"] = wait_until(
+        lambda: agent_send("A", "sql SELECT @@read_only").get("out") == "0",
+        60, 1)
+    report["k420_after"] = agent_send("A", "semisync")
 
 
 def replica_away(report: dict, pids: list[int]) -> None:

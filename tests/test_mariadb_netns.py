@@ -222,6 +222,23 @@ class TestAMariadbPairOnAPoorNetwork(unittest.TestCase):
         self.assertEqual(status.get("Master_SSL_Allowed"), "Yes", status)
         self.assertEqual(status.get("Using_Gtid"), "Slave_Pos", status)
 
+    def test_a_holder_in_doubt_keeps_its_hold(self):
+        """keel#420: in doubt the holder is read only, its commits held
+        and its binary log synced at each commit; out of doubt it takes
+        writes with the hold still on"""
+        found = self.found
+        keys = ("k420_before", "k420_follow_in_doubt", "k420_in_doubt",
+                "k420_sync_binlog", "k420_follow_after", "k420_after")
+        detail = {key: found.get(key) for key in keys}
+        self.assertTrue(found["k420_mark"].get("changed"), detail)
+        doubt = found["k420_in_doubt"]
+        self.assertTrue((doubt.get("semi") or {}).get("held"), detail)
+        self.assertEqual(str(doubt.get("server") or "")[:1], "1", detail)
+        self.assertEqual(found["k420_sync_binlog"].get("out"), "1", detail)
+        self.assertIsNotNone(found["k420_writable_s"], detail)
+        self.assertTrue((found["k420_after"].get("semi") or {}).get("held"),
+                        detail)
+
     def test_a_replica_that_is_away_gives_an_alert_and_a_status_line(self):
         """keel#270, a real server and a real cut: the stall ends when
         the dump thread ends, before the semi-synchronous timeout, and
