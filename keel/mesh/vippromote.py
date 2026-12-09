@@ -763,8 +763,11 @@ def check(here: Here, out: Callable[[str], None]) -> int:
 
 
 def checked(here: Here, vip: str, etcd_mode: bool,
-            out: Callable[[str], None]) -> None:
-    answers = vipnode.epochs(here, vip)
+            out: Callable[[str], None], answers: dict | None = None) -> None:
+    """keel vip check for `vip`; `answers` are the peers' answers when the
+    caller asked them already (keel#428)"""
+    if answers is None:
+        answers = vipnode.epochs(here, vip)
     claims = [one for one in answers.values() if isinstance(one, Claim)]
     newest = vipnode.newest(claims)
     if newest is not None and vipnode.take(here, newest):

@@ -608,7 +608,13 @@ def _learn(root: str, spec: str, doc: dict, found: Followed,
 
     Each peer that does not answer costs the channel's timeout, so the
     other members are asked only then: a holder that carries the VIP,
-    and a node that knows another node's claim, ask nobody."""
+    and a node that knows another node's claim, ask nobody.
+
+    keel#428: the VIP can land while the asks wait for a dead peer (the
+    promote of a cloud_simple pair writes its claim before it carries
+    the VIP): the asks run in a thread, and the wait ends when the VIP
+    is on wg0, which proves the claim. Only the carry makes the server
+    writable, so a wait that ends early takes nothing."""
     pair = dbpair.observe_pair(root, doc)
     if pair is None or pair.role != PRIMARY:
         return
@@ -617,16 +623,52 @@ def _learn(root: str, spec: str, doc: dict, found: Followed,
     if vipnet.carried(wireguard.interface(overlay), pair.vip,
                       output) is not False:
         return
-    from keel.mesh import vippromote
+    from keel.mesh import vipnode, vippromote
     from keel.mesh.vipnode import VipError
+    iface = wireguard.interface(overlay)
     try:
         here = _here(root, spec)
         if vippromote.with_etcd(here):
             return
-        vippromote.checked(here, pair.vip, False, found.say)
+        answers = _asked(lambda: vipnode.epochs(here, pair.vip),
+                         lambda: vipnet.carried(iface, pair.vip, output))
+        if answers is None:
+            found.say(f"this node carries {pair.vip} now: its claim is"
+                      " proven, the other members' answers are not waited"
+                      " for (keel#428)")
+            return
+        if isinstance(answers, Exception):
+            raise answers
+        vippromote.checked(here, pair.vip, False, found.say,
+                           answers=answers)
     except (VipError, NodeError, ValueError, OSError) as e:
         found.say(f"the other members could not be asked for a newer"
                   f" claim of {pair.vip}: {e}")
+
+
+# how often _learn reads whether the VIP landed while it waits (keel#428)
+LEARN_POLL_S = 0.2
+
+
+def _asked(ask, carried, poll: float = LEARN_POLL_S):
+    """`ask()` in a daemon thread: its result (or its exception), or
+    None once `carried()` is true first. A daemon thread: a late answer
+    is not waited for when the follow ends"""
+    found: list = []
+
+    def run() -> None:
+        try:
+            found.append(ask())
+        except Exception as e:  # noqa: BLE001 - given to the caller
+            found.append(e)
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    while True:
+        worker.join(poll)
+        if found:
+            return found[0]
+        if carried() is True:
+            return None
 
 
 def _early_proof(root: str, doc: dict, output, wait: float,
