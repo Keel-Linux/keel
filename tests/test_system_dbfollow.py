@@ -2786,3 +2786,62 @@ def vipstate_signature(root):
     from keel.mesh import vip as vipstate
     return vipstate.signature(root)
 
+
+
+class TestTheLearnStopsAtTheCarry(unittest.TestCase):
+    """keel#428: in a cloud_simple pair the promote writes the claim
+    before the VIP is on wg0. A follow in that gap asked the dead old
+    primary and waited the channel's timeouts (15.26 s in CI run 1350);
+    the VIP landed meanwhile, and the server stayed read only until the
+    asks ended. A node that carries the VIP asks nobody (keel#154), so
+    the follow stops waiting once the carry comes"""
+
+    def learn(self, carried_after: float | None, answers=None):
+        import threading
+        import time
+        release = threading.Event()
+        began = time.monotonic()
+
+        def epochs(here, vip, only=None):
+            if answers is None:
+                # a dead peer: no answer for as long as the test waits
+                release.wait(30)
+            return answers or {}
+
+        def carried(iface, vip, output):
+            return carried_after is not None and \
+                time.monotonic() - began >= carried_after
+        pair = dbpair.PairState(VIP, "a", "b", "fd00::2", dbpair.PRIMARY,
+                                None)
+        said: list[str] = []
+        found = mock.Mock()
+        found.say.side_effect = said.append
+        doc = {"network": {"overlay": {"wireguard": {}}}}
+        with mock.patch("keel.system.dbfollow.dbpair.observe_pair",
+                        return_value=pair), \
+                mock.patch("keel.system.dbfollow.vipnet.carried",
+                           side_effect=carried), \
+                mock.patch("keel.system.dbfollow._here"), \
+                mock.patch("keel.mesh.vippromote.with_etcd",
+                           return_value=False), \
+                mock.patch("keel.mesh.vipnode.epochs",
+                           side_effect=epochs), \
+                mock.patch("keel.mesh.vippromote.checked") as checked:
+            dbfollow._learn("/", "/spec", doc, found, None)
+            took = time.monotonic() - began
+        release.set()
+        return took, said, checked
+
+    def test_the_carry_ends_the_wait_for_a_dead_peer(self):
+        took, said, checked = self.learn(carried_after=0.5)
+        self.assertLess(took, 2.0)
+        checked.assert_not_called()
+        self.assertTrue(any("carries" in one for one in said), said)
+
+    def test_the_answers_are_used_when_they_come_first(self):
+        took, said, checked = self.learn(carried_after=None,
+                                         answers={"fd00::2": None})
+        self.assertLess(took, 2.0)
+        checked.assert_called_once()
+        self.assertEqual(checked.call_args.kwargs.get("answers"),
+                         {"fd00::2": None})
