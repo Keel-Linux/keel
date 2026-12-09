@@ -49,7 +49,7 @@ import subprocess
 import time
 from contextlib import contextmanager
 
-from keel.system import dbpgkeep, dbpostgres
+from keel.system import dbpgkeep, dbpostgres, dbprogress
 from keel.system.dbseed import DISK_MARGIN, KEPT, Reach, _run, spool
 
 # pg_database_size() needs CONNECT on the database (or the role
@@ -147,6 +147,8 @@ def seed(root: str, action, runner=subprocess.run,
         # not KEPT: the error may come after the data directory moved
         return f"cannot seed from [{action.host}]:{action.port}:" \
             f" {e.strerror or e}"
+    finally:
+        dbprogress.clear(root)
 
 
 class PairAction:
@@ -252,7 +254,10 @@ def _seed(
     # a copy that an earlier run left behind: pg_basebackup refuses a
     # target that is not empty
     shutil.rmtree(fresh, ignore_errors=True)
-    problem = _basebackup(fresh, pgpass, action, runner)
+    problem = dbprogress.watched(
+        root, f"database seed from [{action.host}]:{action.port}",
+        "the copy of the primary (pg_basebackup)",
+        lambda: _basebackup(fresh, pgpass, action, runner))
     if problem:
         shutil.rmtree(fresh, ignore_errors=True)
         return BASEBACKUP_FAILED.format(detail=problem, **where) \

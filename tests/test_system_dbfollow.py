@@ -1250,8 +1250,10 @@ class TestTheFirstPairing(FollowTestCase):
         with mock.patch.object(dbfollow.syslog, "syslog") as logged:
             found = self.follow(1, self.first())
         self.assertIsNone(found.problem, found.lines)
-        (priority, message), = [one.args for one in logged.call_args_list]
-        self.assertEqual(priority, dbfollow.syslog.LOG_WARNING)
+        # the seed's own progress lines are notices (keel.system.dbprogress)
+        (priority, message), = [
+            one.args for one in logged.call_args_list
+            if one.args[0] == dbfollow.syslog.LOG_WARNING]
         kept = os.path.join(self.all[1].root, dbfollow.BACKUPS,
                             self.dumps()[0])
         self.assertIn(kept, message)
