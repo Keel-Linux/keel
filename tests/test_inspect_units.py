@@ -196,6 +196,18 @@ class TestTheStartCondition(unittest.TestCase):
         self.assertIsNone(unmet(Tree(self.root), "c.service"))
         self.assertIsNone(unmet(Tree(self.root), "none.service"))
 
+    def test_etcd_waits_for_its_cluster(self):
+        """A start of etcd before its cluster forms (Monit's) ran
+        etcd-server's defaults, a lone member the formation refused"""
+        self.unit("lib/systemd/system", "etcd.service",
+                  "[Unit]\nDescription=etcd\n")
+        self.assertEqual(
+            unmet(Tree(self.root), "etcd.service"),
+            "etcd.service starts only when /var/lib/keel/etcd/cluster.json"
+            " exists: keel starts it when etcd's cluster forms")
+        self.touch("var/lib/keel/etcd/cluster.json")
+        self.assertIsNone(unmet(Tree(self.root), "etcd.service"))
+
     def test_waiting_names_each_unit_that_cannot_run(self):
         self.unit("usr/lib/systemd/system", "c.service", "[Unit]\n")
         found = waiting(Tree(self.root), ("keel-vip.service", "c.service"))
