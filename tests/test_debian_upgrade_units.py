@@ -90,7 +90,15 @@ class TestPreinst(unittest.TestCase):
             if unit(timer[:-len(".timer")] + ".service")["Service"]
             .get("Type", "simple") != "oneshot")
         self.assertEqual(simple, ["keel-database-position.service"])
-        self.assertEqual(sorted(words(self.script, "daemons")), simple)
+        # and the one process that stays with no timer and imports keel's
+        # modules while it runs (keel#409): stopped before the unpack,
+        # started again by debhelper's section after the marker is gone
+        stays = ["keel-database-fallback.service"]
+        self.assertEqual(sorted(words(self.script, "daemons")),
+                         sorted(simple + stays))
+        for service in stays:
+            self.assertIn(f"ConditionPathExists=!{MARKER}",
+                          unit(service).text, service)
 
     def test_the_preinst_writes_the_marker_the_units_read(self):
         self.assertIn(f"KEEL_UPGRADE_MARKER:-{MARKER}}}", self.script)

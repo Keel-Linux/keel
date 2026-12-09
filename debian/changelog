@@ -1,3 +1,101 @@
+keel (0.23.167) unstable; urgency=medium
+
+  * keel#409: follow reads the doubt of the holder's lease again after
+    it holds the commits and takes READ_ONLY ADMIN, just before it makes
+    the server read only. On a loaded node these steps took about 1 s,
+    and in the real test a doubt of 2.2 s from a slow etcd member fenced
+    the holder 1 s after the doubt ended; the node then refused writes
+    for 5 s more. A doubt that ended is not fenced now; the commits stay
+    held for the replica (keel#413).
+
+  * keel#409: a cut of the MariaDB replica stopped the holder's writes
+    for about 65 s: the watch counted the held commits' 30 s from its
+    own first sight, and ran every 30 s. Now the wait is counted from
+    the server's oldest waiting commit, and keel-database-fallback.service,
+    one process on each node, runs keel database fallback every 5 s. The wait is 10 s, so writes
+    go on within about 15 s, inside the VIP lease's TTL of 20 s. The
+    safety is the lease: the fallback comes only with the VIP carried and
+    no doubt. 10 s is above the longest commit of a healthy pair on the
+    design link (3.0 s in 1732 commits at 250 ms, 2 % loss). A holder
+    that restarted waits the same 10 s for its replica (keel#242).
+  * keel#409: with a replica connected, the watch kept the start of a
+    wait from run to run while a steady load had some commit waiting at
+    each run; on a healthy pair it fell back after "34 s". Now only the
+    oldest waiting commit counts while a replica is connected.
+  * keel#409: the fallback's turn off and on of the master side stops
+    MariaDB's ACK receiver, and a replica that stayed connected was not
+    read again: the next commits waited 14 s and 7 s and four went on
+    with no copy. The fallback now ends the replicas' dump threads, so
+    each one connects again and acknowledges.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 06:00:00 +0000
+
+keel (0.23.166) unstable; urgency=medium
+
+  * keel#410: a Patroni copy that is no etcd voter has no gateway of its
+    own. Patroni read etcd's version from the first host only when it
+    started and exited when that host was down (8 restarts in 90 s with
+    the voter of its centre down), and after a failure it stayed on a
+    gateway in the other centre. With haproxy installed, keel now starts
+    keel-patroni-gateway.service on such a copy, a local TCP proxy on
+    [::1]:23780 that sends to the nearest gateway that answers /health
+    and moves back when it is healthy again, and writes it as Patroni's
+    only etcd host. A reload does not change Patroni's etcd hosts, so
+    keel restarts a replica's Patroni when they change. A leader's
+    Patroni is reloaded, and keel restarts it at the first apply that
+    finds it a replica (/var/lib/keel/database/patroni-restart).
+    Without haproxy, Patroni keeps the remote gateways, and apply and
+    keel diff end with a refusal that names apt-get install haproxy:
+    haproxy comes with the Patroni path only, and keel only suggests it.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 05:00:00 +0000
+
+keel (0.23.165) unstable; urgency=medium
+
+  * etcd: on the first boot of cloud_advanced over a slow link, Monit
+    started etcd.service before etcd's cluster formed. The Monit file
+    watched etcd as soon as the overlay was enabled, and Debian's unit
+    has no condition, so etcd ran etcd-server's own defaults: a lone
+    member in /var/lib/etcd/default. When the cluster formed, keel
+    refused that member, the node stayed out of the cluster with 2 of 3
+    voters healthy, and keel-init waited for the nodes for good. keel
+    now treats etcd.service as waiting until
+    /var/lib/keel/etcd/cluster.json exists, as keel-vip.service, so
+    Monit does not watch it (and does not start it) before the cluster
+    forms. The apply that starts etcd at the formation writes the Monit
+    file with etcd in it.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 04:00:00 +0000
+
+keel (0.23.164) unstable; urgency=medium
+
+  * keel#426: the follow of a MariaDB holder that waited 30 s for its
+    replica (keel#242), with no replica back and no doubt, said that the
+    node takes writes alone, but the hold of keel#413 stayed
+    (wait_no_slave ON, the longest timeout). Since 0.23.163 (keel#420) a
+    holder in doubt keeps the hold, so after the doubt a commit waited
+    until the next watch's fallback, one watch interval and 30 s more.
+    The netns case k270 found it on main. Now the follow ends the hold
+    (the watch's fallback statements) before read_only goes off. In doubt
+    the hold stays, and the node does not say that it takes writes alone.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 03:30:00 +0000
+
+keel (0.23.163) unstable; urgency=medium
+
+  * keel#420: a MariaDB holder in doubt (keel#195) lost the hold of
+    keel#413 in the follow that fenced it: the path shared with the
+    replica put wait_no_slave OFF and sync_binlog 0, and turned
+    semi-synchronous replication off and on. So when the doubt ended the
+    holder was not held, and the line of 0.23.161 "a holder whose doubt
+    ended keeps the hold" was not true. read_only was on and the clients
+    were killed first, so no client got an OK. Now only a replica gets
+    the replica's statements; a holder in doubt and an unproven claim are
+    made read only and locked, and keep the hold and sync_binlog 1. The
+    netns case k420 proves the hold in doubt and after it.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Tue, 08 Dec 2026 17:30:00 +0000
+
 keel (0.23.162) unstable; urgency=medium
 
   * keel#417: a MariaDB replica whose I/O thread stopped on error 1236

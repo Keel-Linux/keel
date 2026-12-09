@@ -108,9 +108,13 @@ class TestParse(unittest.TestCase):
                 )
 
     def test_a_timestamp_that_is_not_utc_iso_is_refused(self):
-        body = channel_body().replace(
-            stamp(now()), "Mon Sep 28 04:00:00 2026", 1
+        # one time for the body and the text to replace: two calls of
+        # now() can fall in two seconds, and then nothing is replaced
+        signed = now()
+        body = channel_body(signed_at=signed).replace(
+            stamp(signed), "Mon Sep 28 04:00:00 2026", 1
         )
+        self.assertIn("Mon Sep 28 04:00:00 2026", body)
         with self.assertRaises(ChannelError) as raised:
             channels.from_text("stable", body)
         self.assertTrue(

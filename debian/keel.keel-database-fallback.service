@@ -1,0 +1,22 @@
+# keel database fallback (keel#409): on the writable MariaDB holder of a
+# pair, every 5 s, the hold of the commits (keel#413) engaged, and its
+# fallback to asynchronous commits once the oldest held commit waited
+# keel.system.dbsemisync.FALLBACK_S with no doubt of the VIP's lease. One
+# process that stays: a run of keel each 5 s took 1.2 s of CPU. A node
+# that is not that holder reads its role file and does nothing more. The
+# alert stays the watch's.
+[Unit]
+Description=keel database: the fallback of held commits
+# no start while dpkg replaces keel's files (keel#349, debian/keel.preinst)
+ConditionPathExists=!/run/keel/upgrading
+After=network-online.target mariadb.service
+ConditionPathExists=/var/lib/keel/database
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/keel database fallback --every 5
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

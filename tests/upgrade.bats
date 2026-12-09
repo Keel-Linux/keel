@@ -70,7 +70,7 @@ active() {
     for unit in keel-mesh-sync.timer keel-mesh-etcd.timer \
         keel-database-watch.timer keel-database-dump.timer \
         keel-database-position.timer keel-firewall-watch.timer \
-        keel-database-position.service; do
+        keel-database-position.service keel-database-fallback.service; do
         [[ " $stop " == *" $unit "* ]]
     done
 }

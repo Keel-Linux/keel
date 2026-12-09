@@ -98,13 +98,25 @@ def ask(run: Run, verb: str, unit: str,
 LOAD_PATH = ("etc/systemd/system", "run/systemd/system",
              "usr/lib/systemd/system", "lib/systemd/system")
 CONDITION = "ConditionPathExists"
+# keel starts etcd.service only when etcd's cluster forms, with the files
+# it writes then (keel.mesh.etcd). Debian's unit has no condition, so a
+# start before that, Monit's, ran etcd-server's own defaults: a lone
+# member in /var/lib/etcd/default, which the formation then refused, and
+# the node stayed out of the cluster (cloud_advanced first boot on a slow
+# link, release round of keel 0.23.162)
+ETCD_UNIT = "etcd.service"
+ETCD_CLUSTER = "/var/lib/keel/etcd/cluster.json"
 
 
 def unmet(tree: Tree, unit: str) -> str | None:
     """Why UNIT cannot run on this tree, or None: a ConditionPathExists=
     of its file that does not hold, so systemd skips every start of it
     (keel-vip.service without etcd's cluster.json). A triggering
-    condition (`|`) is not judged: one of a set is enough"""
+    condition (`|`) is not judged: one of a set is enough. etcd.service
+    waits for etcd's cluster as if it had that condition (ETCD_UNIT)"""
+    if unit == ETCD_UNIT and not tree.exists(ETCD_CLUSTER.lstrip("/")):
+        return (f"{unit} starts only when {ETCD_CLUSTER} exists: keel"
+                " starts it when etcd's cluster forms")
     for where in LOAD_PATH:
         found = tree.read(f"{where}/{unit}")
         if found.readable:

@@ -20,10 +20,24 @@ runs for it. Patroni does them. What keel does, each apply:
 - writes a drop-in for `patroni@.service`: Restart=always, after wg0.
   Debian's unit does not restart Patroni, and Patroni exits when no etcd
   member answers at its start;
+- on a copy that is no etcd voter, with haproxy installed, writes and
+  starts keel-patroni-gateway.service, the local gateway of Patroni
+  (keel.system.patroniconf, keel issue 410), before Patroni's file names
+  it, and restarts it after its file or the client certificate changed.
+  Without haproxy Patroni keeps the remote gateways, and the run ends
+  with a refusal that names the package, so apply and keel diff exit
+  with a mismatch. haproxy comes with the Patroni path only, never with
+  a plain PostgreSQL node (the decision on keel issue 410);
 - writes /etc/patroni/<scope>.yml (keel.system.patroniconf), 0600, owned
   by postgres, and starts `patroni@<scope>`, or reloads it when the file
   changed. Patroni takes a change of `bootstrap.dcs` only when it makes
-  the cluster; later changes go through `patronictl edit-config`;
+  the cluster; later changes go through `patronictl edit-config`. A
+  reload does not change Patroni's etcd hosts (Patroni 4.0.7 reloads
+  only the user and the password of etcd), so when the hosts change
+  keel restarts a replica's Patroni. A leader's Patroni is not
+  restarted, as that moves the leader: keel reloads it, records that a
+  restart waits (RESTART_PENDING), and restarts it at the first apply
+  that finds it a replica;
 - on a VM, loads softdog and gives /dev/watchdog to postgres, so that
   Patroni can arm it; in a container, nothing (0101, "Form A");
 - makes /run/keel/patroni for the callback of a role change
@@ -37,10 +51,12 @@ import os
 import subprocess
 from dataclasses import dataclass, field
 
+import yaml
+
 from keel.spec.errors import SpecError
 from keel.spec.secretstore import resolve_secret
 from keel.spec.validate_patroni import PATRONI, manager
-from keel.system import dbpostgres
+from keel.system import dbpair, dbpostgres
 from keel.system import patroniconf as conf
 from keel.system.actions import (
     Attempt,
@@ -48,6 +64,7 @@ from keel.system.actions import (
     MakeDir,
     Note,
     Refuse,
+    RemoveFile,
     Run,
     Step,
     WriteFile,
@@ -64,11 +81,31 @@ DROP_IN = "etc/systemd/system/patroni@.service.d/keel.conf"
 # Debian's unit has Restart=no, and Patroni exits when no etcd member
 # answers at its start: in the real test a copy that booted before its
 # tunnel stayed down for good
+# After= the local gateway too (keel issue 410): only an order, so a
+# copy without one is not changed
 DROP_IN_TEXT = ("# Written by keel (decision 0101)\n[Unit]\n"
-                "After=wg-quick@wg0.service network-online.target\n"
+                "After=wg-quick@wg0.service network-online.target"
+                " keel-patroni-gateway.service\n"
                 "Wants=network-online.target\n\n[Service]\n"
                 "Restart=always\nRestartSec=5s\n")
 STATE_DIR = "var/lib/keel/database"
+# Patroni's etcd hosts changed while this copy led: restart it when it
+# is a replica (keel issue 410)
+RESTART_PENDING = f"{STATE_DIR}/patroni-restart"
+HAPROXY_BIN = "usr/sbin/haproxy"
+GATEWAY = "keel-patroni-gateway.service"
+GATEWAY_UNIT = f"etc/systemd/system/{GATEWAY}"
+GATEWAY_ENABLED = f"etc/systemd/system/multi-user.target.wants/{GATEWAY}"
+GATEWAY_UNIT_TEXT = (
+    "# Written by keel (decision 0101, keel issue 410)\n[Unit]\n"
+    "Description=keel: the local etcd gateway of a Patroni copy that is"
+    " no etcd voter\n"
+    "After=wg-quick@wg0.service network-online.target\n"
+    "Wants=network-online.target\n\n[Service]\nType=notify\n"
+    f"ExecStartPre=/{HAPROXY_BIN} -c -q -f /{conf.GATEWAY_CONF}\n"
+    f"ExecStart=/{HAPROXY_BIN} -Ws -f /{conf.GATEWAY_CONF}\n"
+    "Restart=always\nRestartSec=2s\n\n[Install]\n"
+    "WantedBy=multi-user.target\n")
 SOFTDOG_LOADED = "sys/module/softdog"
 MAIN_BASE = f"var/lib/postgresql/{conf.PG_VERSION}/main/base"
 # template0, template1 and postgres: a cluster that initdb made and
@@ -108,6 +145,11 @@ class PatroniState:
     # the certificate is due for renewal, or was asked with another
     # password (keel.system.patronicert)
     cert_due: bool = False
+    # haproxy, for the local gateway of a copy that is no voter (410)
+    haproxy: bool = False
+    gateway_enabled: bool = False
+    # the role file of keel (keel.system.patronirole writes it)
+    role: str | None = None
 
 
 def patroni_spec(doc: dict) -> dict | None:
@@ -133,6 +175,13 @@ def _read(root: str, path: str) -> str | None:
             return fob.read()
     except OSError:
         return None
+
+
+def _role(text: str | None) -> str | None:
+    for line in (text or "").splitlines():
+        if line.startswith("role="):
+            return line.split("=", 1)[1].strip()
+    return None
 
 
 def _count(root: str, path: str) -> int:
@@ -179,9 +228,14 @@ def observe_patroni(root: str, doc: dict,
         drop_in=_read(root, DROP_IN),
         nonlocal_bind=_read(root, dbpostgres.NONLOCAL_BIND_LIVE),
         present=frozenset(path for path in (STATE_DIR, conf.ROLE_DIR,
-                                            SOFTDOG_LOADED) if exists(path)),
+                                            SOFTDOG_LOADED, RESTART_PENDING)
+                          if exists(path)),
         files={path: _read(root, path)
-               for path in (TMPFILES, SOFTDOG_LOAD, WATCHDOG_RULE)},
+               for path in (TMPFILES, SOFTDOG_LOAD, WATCHDOG_RULE,
+                            conf.GATEWAY_CONF, GATEWAY_UNIT)},
+        haproxy=exists(HAPROXY_BIN),
+        gateway_enabled=exists(GATEWAY_ENABLED),
+        role=_role(_read(root, dbpair.ROLE_FILE)),
         main_databases=_count(root, MAIN_BASE),
         main_start=_read(root, MAIN_START),
         enabled=exists("etc/systemd/system/multi-user.target.wants/"
@@ -200,9 +254,10 @@ def plan_patroni(state: PatroniState | None,
         return [Step(FIELD, (Refuse(refusal),))]
     scope = str(state.patroni["scope"])
     unit = f"patroni@{scope}.service"
+    local = local_gateway(state)
     text = conf.render(state.patroni, str(state.replication_password),
                        str(state.etcd_password), state.container,
-                       list(state.listen))
+                       list(state.listen), local)
     have = state.present
     actions: list = []
     if STATE_DIR not in have:
@@ -217,6 +272,17 @@ def plan_patroni(state: PatroniState | None,
     if not state.cert_present or state.cert_due:
         # before the file that names it: Patroni starts with it
         actions.append(EnsurePatroniCert(scope, spec))
+    if local:
+        actions += _gateway(state)
+    # the decision on keel issue 410: haproxy comes with the Patroni path
+    # only, never with a plain PostgreSQL node. A copy that is no voter
+    # and lacks it converges with the remote gateways, and the run ends
+    # with a refusal, so apply and keel diff name the missing package
+    missing = None if local or conf.voter(state.patroni) else Refuse(
+        "this copy is no etcd voter and haproxy is not installed:"
+        " Patroni uses the gateways of the other copies, and does not"
+        " start while the first one is down (keel issue 410). Install it:"
+        " apt-get install haproxy")
     actions += _main_cluster(state)
     if not state.container:
         actions += _watchdog(state)
@@ -244,11 +310,94 @@ def plan_patroni(state: PatroniState | None,
         actions.append(Run(("systemctl", "enable", "--now", unit),
                            f"start {unit}"))
     elif changed:
-        actions.append(Run(("systemctl", "reload", unit),
-                           f"reload {unit}: its file changed"))
+        actions += _reload(state, unit, text)
+    elif RESTART_PENDING in have:
+        actions += _pending(state, unit)
     else:
         actions.append(Note(f"unchanged ({unit} runs with keel's file)"))
+    if missing is not None:
+        actions.append(missing)
     return [Step(FIELD, tuple(actions))]
+
+
+def local_gateway(state: PatroniState) -> bool:
+    """Whether Patroni goes through the local gateway (keel issue 410)"""
+    return state.haproxy and not conf.voter(state.patroni)
+
+
+def _gateway(state: PatroniState) -> list:
+    """The local gateway: its file and unit, started before Patroni's
+    file names it; restarted when its file or the certificate it reads
+    changed, as haproxy reads them when it starts"""
+    actions: list = []
+    text = conf.gateway_text(state.patroni)
+    changed = state.files.get(conf.GATEWAY_CONF) != text
+    if changed:
+        actions.append(WriteFile(conf.GATEWAY_CONF, text, 0o644, None,
+                                 f"write /{conf.GATEWAY_CONF}: Patroni's"
+                                 " local etcd gateway"))
+    if state.files.get(GATEWAY_UNIT) != GATEWAY_UNIT_TEXT:
+        actions += [
+            WriteFile(GATEWAY_UNIT, GATEWAY_UNIT_TEXT, 0o644, None,
+                      f"write /{GATEWAY_UNIT}"),
+            Run(("systemctl", "daemon-reload"), "reload systemd's units"),
+        ]
+        changed = True
+    if not state.gateway_enabled:
+        actions.append(Run(("systemctl", "enable", "--now", GATEWAY),
+                           f"start {GATEWAY}"))
+    elif changed or not state.cert_present or state.cert_due:
+        actions.append(Run(("systemctl", "restart", GATEWAY),
+                           f"restart {GATEWAY}: its file or certificate"
+                           " changed"))
+    return actions
+
+
+def _hosts(text: str | None) -> list | None:
+    try:
+        doc = yaml.safe_load(text or "")
+    except yaml.YAMLError:
+        return None
+    if not isinstance(doc, dict):
+        return None
+    return (doc.get("etcd3") or {}).get("hosts")
+
+
+def _reload(state: PatroniState, unit: str, text: str) -> list:
+    """Reload Patroni after its file changed; restart a replica's
+    Patroni when its etcd hosts changed, which a reload does not apply"""
+    before = _hosts(state.current)
+    if before is None or before == _hosts(text):
+        return [Run(("systemctl", "reload", unit),
+                    f"reload {unit}: its file changed")]
+    if state.role == dbpair.REPLICA:
+        return _restart(state, unit)
+    return [WriteFile(RESTART_PENDING, "the etcd hosts of Patroni changed"
+                      " while this copy led (keel issue 410)\n", 0o600,
+                      None, f"write /{RESTART_PENDING}: a restart waits"),
+            Run(("systemctl", "reload", unit),
+                f"reload {unit}: its file changed"),
+            Note(f"{unit} leads or its role is not known: its new etcd"
+                 " hosts apply when it restarts. keel restarts it at the"
+                 " first apply that finds it a replica (keel issue 410)")]
+
+
+def _restart(state: PatroniState, unit: str) -> list:
+    actions: list = [Run(("systemctl", "restart", unit),
+                         f"restart {unit}: its etcd hosts changed, which a"
+                         " reload does not apply")]
+    if RESTART_PENDING in state.present:
+        actions.append(RemoveFile(RESTART_PENDING,
+                                  f"remove /{RESTART_PENDING}"))
+    return actions
+
+
+def _pending(state: PatroniState, unit: str) -> list:
+    """A restart that waited since this copy led"""
+    if state.role == dbpair.REPLICA:
+        return _restart(state, unit)
+    return [Note(f"{unit} still leads: its new etcd hosts apply when it"
+                 " restarts (keel issue 410)")]
 
 
 def _watchdog(state: PatroniState) -> list:
