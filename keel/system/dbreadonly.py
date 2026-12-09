@@ -38,12 +38,13 @@ import os
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from keel.inspect.dbengines import grantee, own_account
 from keel.inspect.dbreading import field_lines
 from keel.inspect.tree import File
 from keel.system import dbmariadb as mariadb
+from keel.system import dbprogress
 from keel.system.actions import READ_ONLY_RECORD as RECORD
 
 QUIET = mariadb.QUIET_CLIENT + ("--execute",)
@@ -408,14 +409,31 @@ def _held() -> dict:
     return found
 
 
-def _take(fd: int) -> None:
-    """The lock of the replication, or TimeoutError at REPLICATION_WAIT"""
-    deadline = time.monotonic() + REPLICATION_WAIT
+def _take(fd: int, root: str = "/",
+          tell: Callable[[str], None] | None = None) -> None:
+    """The lock of the replication, or TimeoutError at REPLICATION_WAIT.
+    While it waits, it says every dbprogress.HEARTBEAT_S seconds what
+    holds the lock, as the holder marked it (keel.system.dbprogress)"""
+    began = time.monotonic()
+    deadline = began + REPLICATION_WAIT
+    said = began
     while True:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if said > began:
+                (tell or dbprogress.say)(
+                    "the lock of the replication is free after"
+                    f" {time.monotonic() - began:.0f} s")
             return
         except BlockingIOError:
+            now = time.monotonic()
+            if now - said >= dbprogress.HEARTBEAT_S:
+                said = now
+                (tell or dbprogress.say)(
+                    f"waits {now - began:.0f} s for the lock of the"
+                    " replication: " + (dbprogress.read(root) or
+                                        "a follow or a seed runs on this"
+                                        " node"))
             left = deadline - time.monotonic()
             if left <= 0:
                 raise TimeoutError(
@@ -449,7 +467,7 @@ def replication_locked(root: str) -> Iterator[None]:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        _take(fd)
+        _take(fd, root)
         held[path] = 1
         try:
             yield

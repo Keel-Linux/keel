@@ -663,6 +663,25 @@ loading SQL takes hours and the file needs as much room on the replica's
 disk; seeding that with `mariadb-backup` is the operator's step, and
 keel does not do it.
 
+**What a seed says while it runs.** The dump costs a few round trips
+per table, so over the design link of 0050 its time follows the number
+of tables, not their size: on 2026-12-09 a Nextcloud primary (139
+tables, 549 KB of SQL) took 504 s to dump at 253 ms round trip, and
+0.6 s on the primary itself. The load costs about nine fsyncs per table
+(1417 for 139 tables, measured on MariaDB 11.8; neither
+`innodb_flush_log_at_trx_commit = 2` nor the doublewrite buffer off
+changes that), which on a disk at 220 ms per fsync is minutes. So the
+dump and the load each say when they start and end, and every 30 s
+that they still run, with the size of the dump written so far, in the
+journal and on the console of the first boot (keel.system.dbprogress).
+A process that waits for the lock of the replication meanwhile says
+every 30 s which step holds it and for how long, and a waiter of the
+sync lock of keel mesh says the step too: it goes on waiting past its
+600 s while the step still runs, up to 7 hours (the waits of the lock of
+the replication), so the apply of a runner does not give up on a seed
+that is not stuck. pg_basebackup's copy
+of a PostgreSQL standby says the same.
+
 **What the primary grants for it.** `SELECT`, `SHOW VIEW`, `TRIGGER` and
 `EVENT`, measured against MariaDB 11.8 on Debian 13: with
 `--single-transaction` the server hands the dump a consistent binary log
