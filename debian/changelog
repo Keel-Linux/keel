@@ -8,8 +8,14 @@ keel (0.23.173) unstable; urgency=medium
     takes READ_ONLY ADMIN first, as the fence of a holder in doubt does
     (keel#377). It is recorded, so the follow gives it back if the node
     keeps the VIP.
+  * keel#447: the follow's service starts again after a refusal at most 10
+    times in 15 minutes; at the limit systemd also stopped
+    keel-database-follow.path, and no later move of the VIP ran the follow.
+    In the real test a PostgreSQL holder took its VIP back (keel#360) and
+    stayed a standby. keel database watch now starts the path unit again
+    when systemd stopped it.
 
- -- KeelLinux maintainers <admin@keellinux.org>  Thu, 10 Dec 2026 17:55:00 +0000
+ -- KeelLinux maintainers <admin@keellinux.org>  Thu, 10 Dec 2026 18:40:00 +0000
 
 keel (0.23.172) unstable; urgency=medium
 

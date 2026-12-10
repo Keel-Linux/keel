@@ -178,6 +178,8 @@ def watch(root: str, spec: str, out: Callable[[str], None],
             " to watch")
         return exits.OK
     code = exits.OK
+    if root == "/":
+        revive_follow_path(out)
     from keel.system import dbstopped, filefollow, filesync
     from keel.system.dbstate import declared_server
     # the alert of keel#368, again for a mark that came while the follow
@@ -271,6 +273,49 @@ def durability(pair: dbpair.PairState, reading, out,
     out(f"database watch: sync_binlog {now[0]} and"
         f" innodb_flush_log_at_trx_commit {now[1]} set to {wanted[0]} and"
         f" {wanted[1]} for the {pair.role} (keel#387)")
+
+
+FOLLOW_SERVICE = "keel-database-follow.service"
+FOLLOW_PATH = "keel-database-follow.path"
+REVIVED_SAID = (
+    "database watch: keel-database-follow.path had stopped (the follow"
+    " failed {limit} times in 15 minutes, the start limit of its service);"
+    " it is started again, so a move of the VIP runs the follow (keel#447)"
+)
+
+
+def revive_follow_path(out: Callable[[str], None],
+                       runner=subprocess.run) -> bool:
+    """The path unit that runs the follow when the VIP moves, started
+    again when systemd stopped it (keel#447)
+
+    A follow that refuses (the holder not promoted yet, a reseed that
+    waits) fails, and its service starts again after 30 s, at most 10
+    times in 15 minutes. At the limit systemd fails the service and the
+    path unit with it, and no later move of the VIP runs the follow. In
+    the real test a PostgreSQL holder took its VIP back (keel#360) 27
+    minutes after that and stayed a standby: the watch does not follow
+    a holder whose server is a standby, so no server took writes.
+    Whether the follow is needed stays the service's own question
+    (ExecCondition, keel database follow --needed). True when started
+    again"""
+    try:
+        failed = runner(["systemctl", "is-failed", "--quiet", FOLLOW_PATH],
+                        capture_output=True, text=True, check=False)
+        if failed.returncode != 0:
+            return False
+        runner(["systemctl", "reset-failed", FOLLOW_SERVICE, FOLLOW_PATH],
+               capture_output=True, text=True, check=False)
+        started = runner(["systemctl", "start", FOLLOW_PATH],
+                         capture_output=True, text=True, check=False)
+    except OSError:
+        return False
+    if started.returncode != 0:
+        out(f"database watch: {FOLLOW_PATH} had stopped and did not start"
+            f" again: {(started.stderr or '').strip()}")
+        return False
+    out(REVIVED_SAID.format(limit=10))
+    return True
 
 
 def needs_follow(root: str, pair: dbpair.PairState, reading,
