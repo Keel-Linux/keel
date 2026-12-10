@@ -306,7 +306,16 @@ def quiesce(runner=subprocess.run, root: str | None = None) -> str | None:
     write was in flight gets its answer before the address goes, and no
     new write is taken. Bounded by QUIESCE_TIMEOUT: a replica that does
     not acknowledge costs rpl_semi_sync_master_timeout (10 s) at most."""
-    locked = lock(root, runner) if root is not None else None
+    locked = None
+    if root is not None:
+        def bounded(argv, **kwargs):
+            # a server that hangs does not hang the release
+            kwargs.setdefault("timeout", QUIESCE_TIMEOUT)
+            return runner(argv, **kwargs)
+        try:
+            locked = lock(root, bounded)
+        except subprocess.TimeoutExpired:
+            locked = f"no answer within {QUIESCE_TIMEOUT} s"
     statements = mariadb.set_read_only(True)
     try:
         done = runner(list(mariadb.CLIENT), input=statements.text,

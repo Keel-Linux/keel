@@ -709,6 +709,20 @@ class TestQuiesce(unittest.TestCase):
         self.assertIn("READ_ONLY ADMIN was not taken: ERROR 1227", said)
         self.assertEqual(runner.calls[-1][1], "SET GLOBAL read_only = ON;\n")
 
+    def test_a_lock_that_hangs_is_bounded_and_read_only_still_set(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        inner = Runner()
+
+        def hangs_on_the_bypass_question(argv, **kwargs):
+            self.assertEqual(kwargs.get("timeout"),
+                             dbreadonly.QUIESCE_TIMEOUT)
+            if Runner.key(argv, kwargs.get("input") or "") == "bypass":
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return inner(argv, **kwargs)
+        said = dbreadonly.quiesce(hangs_on_the_bypass_question, root=root)
+        self.assertIn("READ_ONLY ADMIN was not taken: no answer within", said)
+        self.assertEqual(inner.calls[-1][1], "SET GLOBAL read_only = ON;\n")
+
     def test_a_server_that_does_not_answer_in_time_is_said(self):
         def slow(argv, **kwargs):
             self.assertEqual(kwargs["timeout"], dbreadonly.QUIESCE_TIMEOUT)
