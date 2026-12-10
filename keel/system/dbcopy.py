@@ -181,8 +181,10 @@ def versions(runner=subprocess.run) -> tuple[str, str]:
                           check=False, timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
             return "", f"cannot run {argv[0]}: {e}"
-        version = version_of(done.stdout) if done.returncode == 0 \
-            else None
+        # mariadb-backup writes its version line to stderr, the client
+        # its answer to stdout: both are read (keel#440)
+        version = version_of(f"{done.stdout or ''}\n{done.stderr or ''}") \
+            if done.returncode == 0 else None
         if version is None:
             return "", f"no MariaDB version from {' '.join(argv[-2:])}"
         answers.append(version)

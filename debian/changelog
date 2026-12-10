@@ -1,3 +1,13 @@
+keel (0.23.172) unstable; urgency=medium
+
+  * keel#440: the physical seed of decision 0104 never ran on a real node.
+    The check of the versions read the version of mariadb-backup from its
+    standard output, but mariadb-backup 11.8.9 writes that line to its
+    standard error. So each seed used the client dump. The check now reads
+    both outputs.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Thu, 10 Dec 2026 16:30:00 +0000
+
 keel (0.23.171) unstable; urgency=medium
 
   * Decision 0104: a MariaDB replica of a pair is seeded by a physical

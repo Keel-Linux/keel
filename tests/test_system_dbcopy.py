@@ -437,6 +437,16 @@ class TestTheVersions(unittest.TestCase):
         self.assertEqual(dbcopy.versions(self.runner(
             self.TOOL, "11.8.9-MariaDB-0+deb13u1\n")), ("11.8.9", ""))
 
+    def test_the_tool_s_version_on_stderr_is_read(self):
+        # mariadb-backup 11.8.9 writes its version line to stderr only
+        # (keel#440)
+        def run(argv, **kwargs):
+            if tuple(argv) == dbcopy.TOOL_VERSION:
+                return subprocess.CompletedProcess(argv, 0, "", self.TOOL)
+            return subprocess.CompletedProcess(
+                argv, 0, "11.8.9-MariaDB-0+deb13u1\n", "")
+        self.assertEqual(dbcopy.versions(run), ("11.8.9", ""))
+
     def test_a_partial_upgrade_is_refused(self):
         server, problem = dbcopy.versions(self.runner(
             self.TOOL, "11.8.6-MariaDB-0+deb13u1\n"))
