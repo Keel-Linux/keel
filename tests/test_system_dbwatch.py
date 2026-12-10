@@ -500,3 +500,44 @@ class TestTheBinaryLogDurability(unittest.TestCase):
     def test_a_server_that_does_not_answer_is_left(self):
         sent, _ = self.run_with("primary", False, "")
         self.assertEqual(sent, [])
+
+
+class TestReviveFollowPath(unittest.TestCase):
+    """keel#447: the path unit that systemd stopped at the start limit of
+    the follow is started again by the watch"""
+
+    def run_with(self, is_failed: int, start: int = 0):
+        calls = []
+
+        def runner(argv, **kwargs):
+            calls.append(list(argv))
+            code = is_failed if "is-failed" in argv else \
+                start if argv[1] == "start" else 0
+            return subprocess.CompletedProcess(argv, code, "", "no unit")
+        said = []
+        done = dbwatch.revive_follow_path(said.append, runner)
+        return done, calls, said
+
+    def test_a_stopped_path_unit_is_reset_and_started(self):
+        done, calls, said = self.run_with(0)
+        self.assertTrue(done)
+        self.assertEqual(calls[1], ["systemctl", "reset-failed",
+                                    dbwatch.FOLLOW_SERVICE,
+                                    dbwatch.FOLLOW_PATH])
+        self.assertEqual(calls[2], ["systemctl", "start",
+                                    dbwatch.FOLLOW_PATH])
+        # a move missed meanwhile: the follow runs once, if needed
+        self.assertEqual(calls[3], ["systemctl", "start", "--no-block",
+                                    dbwatch.FOLLOW_SERVICE])
+        self.assertIn("keel#447", said[0])
+
+    def test_a_running_path_unit_is_left_as_it_is(self):
+        done, calls, said = self.run_with(1)
+        self.assertFalse(done)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(said, [])
+
+    def test_a_start_that_fails_is_said(self):
+        done, calls, said = self.run_with(0, start=1)
+        self.assertFalse(done)
+        self.assertIn("did not start again: no unit", said[0])

@@ -288,9 +288,17 @@ def promote(
     return None
 
 
-def quiesce(runner=subprocess.run) -> str | None:
+def quiesce(runner=subprocess.run, root: str | None = None) -> str | None:
     """read_only on, before the old primary lets the VIP go (keel#138);
     None, or why not
+
+    With `root`, READ_ONLY ADMIN is taken first (keel#444), as in the
+    fence of a holder in doubt (keel#377): root and the image's admin
+    accounts hold it on a holder, and wrote through read_only after the
+    quiesce. In the real test of a planned promote, root's writes went
+    on for 11 s on the old primary after read_only, and 3 of them,
+    acknowledged after its commits stopped waiting for the replica, are
+    on no other server.
 
     SET GLOBAL read_only = ON returns once the commits in flight ended,
     and a commit with semi-synchronous replication ends when the
@@ -298,6 +306,16 @@ def quiesce(runner=subprocess.run) -> str | None:
     write was in flight gets its answer before the address goes, and no
     new write is taken. Bounded by QUIESCE_TIMEOUT: a replica that does
     not acknowledge costs rpl_semi_sync_master_timeout (10 s) at most."""
+    locked = None
+    if root is not None:
+        def bounded(argv, **kwargs):
+            # a server that hangs does not hang the release
+            kwargs.setdefault("timeout", QUIESCE_TIMEOUT)
+            return runner(argv, **kwargs)
+        try:
+            locked = lock(root, bounded)
+        except subprocess.TimeoutExpired:
+            locked = f"no answer within {QUIESCE_TIMEOUT} s"
     statements = mariadb.set_read_only(True)
     try:
         done = runner(list(mariadb.CLIENT), input=statements.text,
@@ -310,6 +328,8 @@ def quiesce(runner=subprocess.run) -> str | None:
         return f"cannot run {mariadb.CLIENT[0]}: {e.strerror}"
     if done.returncode != 0:
         return (done.stderr or "").strip() or f"exited {done.returncode}"
+    if locked:
+        return f"read only, but READ_ONLY ADMIN was not taken: {locked}"
     return None
 
 
