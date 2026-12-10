@@ -526,6 +526,9 @@ class TestReviveFollowPath(unittest.TestCase):
                                     dbwatch.FOLLOW_PATH])
         self.assertEqual(calls[2], ["systemctl", "start",
                                     dbwatch.FOLLOW_PATH])
+        # a move missed meanwhile: the follow runs once, if needed
+        self.assertEqual(calls[3], ["systemctl", "start", "--no-block",
+                                    dbwatch.FOLLOW_SERVICE])
         self.assertIn("keel#447", said[0])
 
     def test_a_running_path_unit_is_left_as_it_is(self):

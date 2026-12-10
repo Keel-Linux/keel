@@ -280,7 +280,8 @@ FOLLOW_PATH = "keel-database-follow.path"
 REVIVED_SAID = (
     "database watch: keel-database-follow.path had stopped (the follow"
     " failed {limit} times in 15 minutes, the start limit of its service);"
-    " it is started again, so a move of the VIP runs the follow (keel#447)"
+    " it is started again, so a move of the VIP runs the follow, and the"
+    " follow runs once now if it is needed (keel#447)"
 )
 
 
@@ -314,6 +315,10 @@ def revive_follow_path(out: Callable[[str], None],
         out(f"database watch: {FOLLOW_PATH} had stopped and did not start"
             f" again: {(started.stderr or '').strip()}")
         return False
+    # a move of the VIP while the path was stopped ran no follow: the
+    # service runs once now, and its ExecCondition says if it is needed
+    runner(["systemctl", "start", "--no-block", FOLLOW_SERVICE],
+           capture_output=True, text=True, check=False)
     out(REVIVED_SAID.format(limit=10))
     return True
 
