@@ -1,3 +1,29 @@
+keel (0.23.171) unstable; urgency=medium
+
+  * Decision 0104: a MariaDB replica of a pair is seeded by a physical
+    copy that the holder of the VIP makes (mariadb-backup, zstd), pulled
+    over the members' channel in pieces of 256 KiB, two at a time, and
+    checked by its SHA-256. The client dump costs round trips per table
+    and fsyncs per table: on the design link a Nextcloud replica took
+    20.6 minutes by the dump and 51 s by the copy. The holder makes the
+    copy only for the other member of the pair record and only while it
+    holds the VIP. Any failure before the swap (an older holder, no
+    mariadb-backup or zstd, a mariadb-backup or a holder's server of
+    another version than this server, no room, a copy over 4 GiB) seeds
+    by the dump as before. A failure in or after the swap puts the old data
+    directory back. The members' bridge takes messages up to 768 KiB.
+  * After the swap the server starts closed (skip-networking, its socket
+    in a directory of mode 0700 owned by mysql). The replica's own
+    accounts come back, READ_ONLY ADMIN is taken again, and only then
+    does the server start open. In the real test, without this, admin
+    wrote through read_only on the replica for 9 minutes and more after
+    the copy.
+  * The client dump's account alignment also gave READ_ONLY ADMIN back
+    until the next follow: it is now taken again at once after the
+    alignment. keel#435 is to start the server closed there too.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 16:10:00 +0000
+
 keel (0.23.170) unstable; urgency=medium
 
   * keel#429: after one or more renewals of a VIP's lease failed, the

@@ -51,7 +51,9 @@ from dataclasses import dataclass
 from contextlib import contextmanager
 
 from keel.system import dbaccounts
+from keel.system import dbcopy
 from keel.system import dbprogress
+from keel.system import dbreadonly
 from keel.system import dbgtid
 from keel.system import dbmariadb as mariadb
 
@@ -147,14 +149,24 @@ START_FAILED = (
 )
 
 
-def seed(root: str, action, runner=subprocess.run) -> str | None:
-    """Carry out a SeedReplica; None on success, else what went wrong"""
+def seed(root: str, action, runner=subprocess.run,
+         here=None) -> str | None:
+    """Carry out a SeedReplica; None on success, else what went wrong
+
+    With `here` (keel.mesh.vipnode.Here) and the action's VIP, a physical
+    copy of the holder first (decision 0104, keel.system.dbcopyseed);
+    the client dump when the holder gives none."""
     try:
         with spool(root) as directory:
             options = write_options(
                 directory, action.host, action.port, action.password,
                 action.options
             )
+            if here is not None and getattr(action, "vip", "") and \
+                    dbcopy.available():
+                problem = _physical(root, action, here, options, runner)
+                if problem is not FALLBACK:
+                    return problem
             return _seed(directory, os.path.join(root, DATADIR), options,
                          action, runner, root)
     except OSError as e:
@@ -163,6 +175,34 @@ def seed(root: str, action, runner=subprocess.run) -> str | None:
             f" {e.strerror or e}"
     finally:
         dbprogress.clear(root)
+
+
+FALLBACK = "fallback"
+
+
+def _physical(root: str, action, here, options: str, runner):
+    """The seed by a physical copy: None, a problem, or FALLBACK when
+    nothing changed and the client dump is to be used"""
+    from keel.system import dbcopyseed
+    what = f"database seed from [{action.host}]:{action.port}"
+    problem = _privileges(options, action.host, action.port, runner)
+    if problem:
+        return f"{problem}; {KEPT}"
+    # what the dump refuses (roles, grants to PUBLIC) the copy refuses
+    # too, before anything changes
+    _, problem = _primary_accounts(options, runner)
+    if problem:
+        return f"{problem}; {KEPT}"
+    try:
+        problem = dbcopyseed.seed(
+            root, action, here, action.vip, action.host,
+            lambda position: _history(options, position, runner), runner,
+            wait=SEED_WAIT)
+    except dbcopyseed.Fallback as e:
+        dbprogress.say(f"{what}: no physical copy of the holder ({e});"
+                       " the client dump is used")
+        return FALLBACK
+    return problem
 
 
 def reach(
@@ -258,6 +298,13 @@ def _seed(
         return LOAD_FAILED.format(detail=problem, **where)
     if copy:
         problem = _run(runner, LOCAL_CLIENT, text=copy)
+        if problem:
+            return ACCOUNTS_FAILED.format(detail=problem, **where)
+        # the copy gives an account such as admin the primary's grants,
+        # READ_ONLY ADMIN with them: take it again at once, not at the
+        # next follow. A client that connects between the two statements
+        # still keeps it (keel#435: start the server closed, as 0104 does)
+        problem = dbreadonly.lock(root, runner)
         if problem:
             return ACCOUNTS_FAILED.format(detail=problem, **where)
     start = mariadb.replicate_from(

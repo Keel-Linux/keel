@@ -210,3 +210,59 @@ def _blocks(text: str) -> list[list[str]]:
         elif line and blocks:
             blocks[-1].append(line)
     return blocks
+
+
+# A physical copy (decision 0104, keel.system.dbcopyseed) brings the
+# holder's whole `mysql` schema. These make the result the logical
+# seed's: this server's own accounts as before, the holder's as copied.
+
+def every_account(text: str) -> list[Account]:
+    """Every account of `SELECT User, Host, is_role FROM mysql.user`,
+    the server's own too; neither roles nor the anonymous account"""
+    found = []
+    for line in (text or "").splitlines():
+        fields = line.split("\t")
+        if len(fields) == 3 and fields[0] and fields[2].upper() != "Y":
+            found.append(Account(fields[0], fields[1]))
+    return found
+
+
+def kept_after_copy(
+    mine: dict[Account, Definition], copied: dict[Account, Definition],
+) -> str:
+    """The statements that give this server back its own accounts after a
+    physical copy, as the logical seed leaves them (keel.system.dbseed)
+
+    An account the copy lacks is created as this server had it. One the
+    copy has keeps this server's authentication (each node makes its own
+    application password, `alignment` says why); a server account
+    (EXCLUDED_USERS), which the logical seed never touches, keeps its
+    grants too, when they differ. The holder's other accounts stay as
+    copied. With sql_log_bin off. Empty when there is nothing to do.
+    """
+    theirs = {account.key(): definition
+              for account, definition in copied.items()}
+    text = ""
+    for account, definition in mine.items():
+        found = theirs.get(account.key())
+        if found is None:
+            text += "".join(line + ";\n" for line in
+                            (definition.create,) + definition.grants)
+            continue
+        if found.create != definition.create:
+            text += "ALTER USER " + definition.create[len("CREATE USER "):] \
+                + ";\n"
+        if account.user in EXCLUDED_USERS and \
+                not _same(definition.grants, found.grants):
+            text += (f"REVOKE ALL PRIVILEGES, GRANT OPTION FROM"
+                     f" {account.sql()};\n")
+            text += "".join(normalized(line) + ";\n"
+                            for line in definition.grants)
+    return NO_LOG + text if text else ""
+
+
+def definitions(text: str, accounts: list[Account]
+                ) -> tuple[dict[Account, Definition], str]:
+    """Each account's definition from the answer to `primary_questions`
+    asked of any server, or why not"""
+    return primary_definitions(text, accounts)

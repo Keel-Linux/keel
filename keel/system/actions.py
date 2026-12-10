@@ -264,6 +264,10 @@ class SeedReplica:
     # dispatches to keel.system.dbseed (mariadb) or .dbpgseed
     # (postgresql, handbook decision 0054)
     engine: str = "mariadb"
+    # decision 0104: the VIP whose holder is at `host`; set, a MariaDB
+    # seed first asks the holder for a physical copy over the members'
+    # channel, and takes the client dump when it gives none
+    vip: str = ""
 
     def describe(self) -> str:
         if self.engine == "postgresql":

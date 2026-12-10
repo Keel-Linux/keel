@@ -109,7 +109,9 @@ class Runner:
         if stdin is not None:
             call["stdin"] = stdin.read().decode()
         elif kwargs.get("input") is not None:
-            call["stdin"] = kwargs["input"].decode()
+            given = kwargs["input"]
+            call["stdin"] = given if isinstance(given, str) else \
+                given.decode()
         self.calls.append(call)
         key = self.key(argv, call.get("stdin", ""))
         default = (0, ANSWERS.get(key, "").encode(), b"")
@@ -118,6 +120,8 @@ class Runner:
             # One answer per call, the last one repeated.
             answer = answer.pop(0) if len(answer) > 1 else answer[0]
         code, out, err = answer
+        if kwargs.get("text"):
+            out, err = out.decode(), err.decode()
         if key == "dump" and not code:
             kwargs["stdout"].write(self.dump.encode())
             out = b""
@@ -130,6 +134,10 @@ class Runner:
         asked = argv[-1] if "--execute" in argv else ""
         if "@@gtid_binlog_state" in asked:
             return "history"
+        if "READ_ONLY ADMIN" in asked:
+            return "bypass"
+        if "REVOKE READ_ONLY ADMIN" in stdin:
+            return "lock"
         if "@@log_bin" in stdin:
             return "binlog"
         if any(one.startswith("--defaults-") for one in argv):
@@ -208,7 +216,7 @@ class TestTheCopy(SeedTestCase):
         self.assertEqual(order, [
             "probe", "accounts", "definitions", "dump",
             "accounts", "definitions", "local-accounts", "local-grants",
-            "binlog", "history", "stop", "load", "copy", "start",
+            "binlog", "history", "stop", "load", "copy", "bypass", "start",
         ])
 
     def test_the_dump_is_one_consistent_snapshot_with_its_gtid(self):
@@ -491,6 +499,26 @@ class TestTheAccounts(SeedTestCase):
             self.assertIn("ERROR 1142 denied", problem)
             self.assertIn("nothing was dropped", problem)
             self.assertEqual(runner.named("stop"), [])
+
+    def test_the_accounts_are_locked_again_before_replication_starts(self):
+        # the copy gives admin the primary's READ_ONLY ADMIN: it is taken
+        # again at once, not at the next follow
+        runner = Runner({"bypass": (0, b"'admin'@'localhost'\n", b"")})
+        self.assertIsNone(self.seed(runner))
+        keys = [runner.key(one["argv"], one.get("stdin", ""))
+                for one in runner.calls]
+        self.assertLess(keys.index("copy"), keys.index("lock"))
+        self.assertLess(keys.index("lock"), keys.index("start"))
+        self.assertIn("REVOKE READ_ONLY ADMIN ON *.* FROM"
+                      " 'admin'@'localhost'",
+                      runner.named("lock")[0]["stdin"])
+
+    def test_accounts_that_cannot_be_locked_start_nothing(self):
+        runner = Runner({"bypass": (0, b"'admin'@'localhost'\n", b""),
+                         "lock": (1, b"", b"ERROR 1227")})
+        problem = self.seed(runner)
+        self.assertIn("ERROR 1227", problem)
+        self.assertEqual(runner.named("start"), [])
 
     def test_a_failed_copy_of_the_accounts_starts_nothing(self):
         runner = Runner({"copy": (1, b"", b"ERROR 1396")})
