@@ -388,7 +388,7 @@ def quiesced(here: Here, vip: str) -> bool:
         label = "a standby"
     else:
         from keel.system import dbreadonly
-        problem = dbreadonly.quiesce()
+        problem = dbreadonly.quiesce(root=here.root)
         label = "read only"
     if problem:
         here.err(f"vip {vip}: the database could not be made {label}"

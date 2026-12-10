@@ -1,3 +1,16 @@
+keel (0.23.173) unstable; urgency=medium
+
+  * keel#444: before a planned release of the VIP, the old MariaDB primary
+    turned read only (keel#138) but left READ_ONLY ADMIN to root and the
+    image's admin accounts. In the real test, root wrote through read_only
+    for 11 s on the old primary; after its commits stopped waiting for the
+    replica, 3 acknowledged writes went to no other server. The quiesce now
+    takes READ_ONLY ADMIN first, as the fence of a holder in doubt does
+    (keel#377). It is recorded, so the follow gives it back if the node
+    keeps the VIP.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Thu, 10 Dec 2026 17:55:00 +0000
+
 keel (0.23.172) unstable; urgency=medium
 
   * keel#440: the physical seed of decision 0104 never ran on a real node.
