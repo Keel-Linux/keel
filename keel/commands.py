@@ -1239,4 +1239,8 @@ def mail_adopt(args) -> int:
     for line in outcome.lines:
         print(line)
     print(outcome.summary())
+    if live and outcome.failed == 0:
+        # what waits since the old relay failed goes out now, rewritten
+        for line in mailops.flush().lines:
+            print(f"mail adopt: {line}")
     return exits.OK if outcome.failed == 0 else exits.APPLY_FAILED

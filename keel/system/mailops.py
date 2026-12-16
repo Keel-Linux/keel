@@ -36,7 +36,12 @@ JOURNAL = ("journalctl", "--no-pager", "-o", "cat",
            "-t", "postfix/smtp", "-t", "postfix/local", "-t", "postfix/error",
            "-t", "postfix/lmtp", "-t", "postfix/virtual")
 POSTQUEUE_JSON = ("postqueue", "-j")
+# requeue first: cleanup runs again, so a message queued before the relay
+# changed gets the sender rewrite of now (tested on BR1, 2026-12-16)
+REQUEUE = ("postsuper", "-r", "ALL")
 FLUSH = ("postqueue", "-f")
+# a message waits in one of these; incoming is not yet in the queue
+WAITING = ("deferred", "active", "hold")
 OK, FAILED, NO_RESULT = 0, 1, 2
 
 
@@ -129,12 +134,14 @@ def test(to: str, sender: str, host: str, wait: float = WAIT,
 
 
 def deferred(queue_text: str, now: float) -> list[tuple[float, str]]:
-    """(minutes waited, reason) of each deferred message of `postqueue -j`"""
+    """(minutes waited, reason) of each message of `postqueue -j` that
+    waits: deferred, or active and held by a relay that does not answer
+    (port 465 with no TLS waits for the greeting for 5 minutes)"""
     found = []
     for line in queue_text.splitlines():
         try:
             entry = json.loads(line)
-            if entry.get("queue_name") != "deferred":
+            if entry.get("queue_name") not in WAITING:
                 continue
             minutes = (now - float(entry.get("arrival_time", now))) / 60
             reasons = [str(r.get("delay_reason", "")) for r in
@@ -154,20 +161,23 @@ def check(older_than: float = OLDER_THAN_MINUTES, run=subprocess.run,
     waiting = deferred(done.stdout, now())
     late = [one for one in waiting if one[0] >= older_than]
     if not late:
-        return Result(OK, (f"mail queue: {len(waiting)} deferred, none for"
+        return Result(OK, (f"mail queue: {len(waiting)} waiting, none for"
                            f" {older_than:g} minutes or more",))
     oldest = max(late)
     return Result(FAILED, (
-        f"mail queue: {len(late)} message(s) deferred for {older_than:g}"
+        f"mail queue: {len(late)} message(s) waiting for {older_than:g}"
         f" minutes or more; the oldest for {int(oldest[0])} minutes:"
         f" {oldest[1] or 'no reason given'}",))
 
 
 def flush(run=subprocess.run) -> Result:
-    done = run(FLUSH, capture_output=True, text=True, check=False)
-    if done.returncode != 0:
-        return Result(FAILED, (f"postqueue -f failed: {done.stderr.strip()}",))
-    return Result(OK, ("postqueue -f: Postfix tries each message again now",))
+    for argv in (REQUEUE, FLUSH):
+        done = run(argv, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            return Result(FAILED, (
+                f"{' '.join(argv)} failed: {done.stderr.strip()}",))
+    return Result(OK, ("postsuper -r ALL, postqueue -f: Postfix tries each"
+                       " message again now, with the sender of now",))
 
 
 def old_relay(root: str) -> tuple[dict, str] | None:

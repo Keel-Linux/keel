@@ -165,23 +165,28 @@ class TestCheck(unittest.TestCase):
                             "SASL authentication failed"}]}
     NEW = {"queue_name": "deferred", "arrival_time": NOW - 60,
            "recipients": [{"address": "a@x"}]}
-    ACTIVE = {"queue_name": "active", "arrival_time": NOW - 9999}
+    ACTIVE = {"queue_name": "active", "arrival_time": NOW - 60}
+    INCOMING = {"queue_name": "incoming", "arrival_time": NOW - 9999}
 
     def check(self, text, older=15, code=0):
         return mailops.check(older, postqueue(text, code, "no"),
                              lambda: self.NOW)
 
     def test_nothing_late(self):
-        result = self.check(queue(self.NEW, self.ACTIVE))
+        result = self.check(queue(self.NEW, self.ACTIVE, self.INCOMING))
         self.assertEqual(result.code, mailops.OK)
         self.assertEqual(result.lines, (
-            "mail queue: 1 deferred, none for 15 minutes or more",))
+            "mail queue: 2 waiting, none for 15 minutes or more",))
+
+    def test_an_active_message_held_long_counts(self):
+        held = {**self.ACTIVE, "arrival_time": self.NOW - 1200}
+        self.assertEqual(self.check(queue(held)).code, mailops.FAILED)
 
     def test_a_late_message_fails_with_its_reason(self):
         result = self.check(queue(self.LATE, self.NEW))
         self.assertEqual(result.code, mailops.FAILED)
         self.assertEqual(result.lines[0],
-                         "mail queue: 1 message(s) deferred for 15 minutes"
+                         "mail queue: 1 message(s) waiting for 15 minutes"
                          " or more; the oldest for 60 minutes: SASL"
                          " authentication failed")
 
@@ -195,10 +200,17 @@ class TestCheck(unittest.TestCase):
         self.assertEqual(result.code, mailops.FAILED)
         self.assertEqual(result.lines, ("postqueue -j failed: no",))
 
-    def test_flush(self):
-        self.assertEqual(mailops.flush(postqueue("")).code, mailops.OK)
+    def test_flush_requeues_then_flushes(self):
+        seen = []
+
+        def run(argv, **kwargs):
+            seen.append(argv)
+            return SimpleNamespace(stdout="", returncode=0, stderr="")
+        self.assertEqual(mailops.flush(run).code, mailops.OK)
+        self.assertEqual(seen, [mailops.REQUEUE, mailops.FLUSH])
         result = mailops.flush(postqueue("", 1, "fatal"))
-        self.assertEqual(result.code, mailops.FAILED)
+        self.assertEqual(result, mailops.Result(
+            mailops.FAILED, ("postsuper -r ALL failed: fatal",)))
 
 
 OLD_MAIN = (
@@ -288,6 +300,22 @@ class TestAdopt(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as again:
             self.assertEqual(commands.mail_adopt(args), 0)
         self.assertIn("nothing to do", again.getvalue())
+
+
+    def test_on_the_live_system_the_queue_goes_out_again(self):
+        from unittest import mock
+        args = build_parser().parse_args(
+            ["mail", "adopt", "--root", self.root,
+             "--spec", os.path.join(self.root, "none.yaml")])
+        flushed = mailops.Result(0, ("flushed",))
+        with mock.patch.object(commands, "ROOT_DEFAULT",
+                               os.path.abspath(self.root)), \
+                mock.patch.object(mailops, "flush", return_value=flushed), \
+                mock.patch("keel.system.effects.Effects.apply",
+                           return_value=None), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(commands.mail_adopt(args), 0)
+        self.assertIn("mail adopt: flushed", out.getvalue())
 
 
 class TestCommands(unittest.TestCase):
