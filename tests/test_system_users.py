@@ -64,6 +64,23 @@ class TestUsers(unittest.TestCase):
             if name.endswith((".service", ".socket")):
                 self.assertNotIn("DynamicUser=", read("debian", name), name)
 
+    def test_each_netns_driver_with_the_vip_makes_the_users(self):
+        # a driver that runs the VIP's controller (vip_netns.command)
+        # in a job's container makes the users first: through
+        # vip_netns.main, or itself (etcd-auth missed it, keel#455)
+        tests = os.path.join(REPO, "tests")
+        for name in sorted(os.listdir(tests)):
+            if not name.endswith("_netns.py") or name.startswith("test_") \
+                    or name == "vip_netns.py":
+                continue
+            text = read("tests", name)
+            if "vip_netns.command(" not in text:
+                continue
+            with self.subTest(driver=name):
+                self.assertTrue("vip_netns.main(" in text
+                                or "vip_netns.system_users()" in text,
+                                name)
+
 
 if __name__ == "__main__":
     unittest.main()

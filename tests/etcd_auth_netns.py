@@ -245,6 +245,9 @@ def cut(pids: list[int], index: int, on: bool) -> None:
 
 
 def driver() -> None:
+    # the VIP's controller runs as _keel-vip (keel#455): the job's
+    # container has no keel package to make the user
+    vip_netns.system_users()
     os.makedirs(vip_netns.RUN_BASE, mode=0o755, exist_ok=True)
     vip_netns.LISTENER_HOME = tempfile.mkdtemp(prefix="listener-",
                                                dir=vip_netns.RUN_BASE)
