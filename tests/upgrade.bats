@@ -50,7 +50,10 @@ EOF2
 #!/bin/sh
 printf '%s\n' "\$*" >> "$TMP/invoke.argv"
 EOF2
-    chmod +x "$TMP/bin/keel" "$TMP/bin/systemctl" "$TMP/bin/deb-systemd-invoke"
+    # adduser: the postinst's system users (keel#455), made nowhere here
+    printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/adduser"
+    chmod +x "$TMP/bin/keel" "$TMP/bin/systemctl" "$TMP/bin/deb-systemd-invoke" \
+        "$TMP/bin/adduser"
 }
 
 teardown() {
