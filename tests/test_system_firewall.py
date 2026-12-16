@@ -142,7 +142,8 @@ class TestEnabled(FirewallCase):
             " loaded"))
 
     def test_the_host_s_bridges_are_in_the_ruleset(self):
-        found = self.actions(state=self.state(bridges=("lxcbr0",)))
+        found = self.actions(state=self.state(bridges=("lxcbr0",),
+                                              listeners=()))
         self.assertIn('iifname "lxcbr0" udp dport { 53, 67, 547 } accept',
                       found[0].content)
 

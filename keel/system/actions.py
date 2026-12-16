@@ -516,6 +516,13 @@ class Note:
 
 
 @dataclass(frozen=True)
+class Forewarn(Note):
+    """A note the apply also says before its first action: what a person
+    loses that the plan cannot undo for them, such as a public port the
+    firewall closes for the first time (handbook decision 0106)"""
+
+
+@dataclass(frozen=True)
 class Refuse:
     """This field was not converged and the run failed, with the reason
 

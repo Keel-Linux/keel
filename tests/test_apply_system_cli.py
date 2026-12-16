@@ -173,15 +173,67 @@ class TestApplySystem(ApplySystemTestCase):
         self.assertEqual(sorted(os.listdir(join(self.root, "etc"))),
                          ["group", "hostname"])
 
-    def test_dry_run_needs_no_secret_files(self):
+    def test_dry_run_checks_the_secret_files_the_apply_reads(self):
+        # the conf phase reads them before the first boot: the dry run
+        # says the same error as the apply, and not a plan
         self.write_spec(SPEC + "secrets:\n  root_password:\n"
                         f"    file: {join(self.tmpdir, 'absent')}\n")
-        code, out, _ = self.apply("--dry-run")
+        for extra in (("--dry-run",), ()):
+            code, _, err = self.apply(*extra)
+            self.assertEqual(code, exits.SPEC_INVALID, extra)
+            self.assertIn("secret file not found", err)
+
+    def first_boot_over(self, value: str = "false") -> None:
+        os.makedirs(join(self.root, "etc", "default"), exist_ok=True)
+        with open(join(self.root, "etc", "default", "inithooks"), "w") as fob:
+            fob.write("RUN_FIRSTBOOT=true\n"
+                      f"RUN_FIRSTBOOT={value}\n")
+
+    def test_after_the_first_boot_no_secret_file_is_read(self):
+        # the files a preseed gave the first boot can be gone: the conf
+        # is read by the first boot only, so it is not written again
+        self.first_boot_over()
+        self.write_spec(SPEC + "secrets:\n  root_password:\n"
+                        f"    file: {join(self.tmpdir, 'absent')}\n")
+        for extra, summary in ((("--dry-run",), "nothing written"),
+                               ((), "apply --system: 10 change(s)")):
+            with mock.patch.object(commands.spec,
+                                   "resolve_secrets") as resolve:
+                code, out, err = self.apply(*extra)
+            self.assertEqual((code, err), (exits.OK, ""), extra)
+            resolve.assert_not_called()
+            self.assertEqual(out.splitlines()[0], commands.FIRST_BOOT_OVER
+                             .format(label="apply --system", conf=self.conf))
+            self.assertIn(summary, out)
+        self.assertFalse(os.path.exists(self.conf))
+
+    def test_during_the_first_boot_the_conf_phase_runs(self):
+        self.first_boot_over("true")
+        code, out, _ = self.apply()
         self.assertEqual(code, exits.OK)
-        self.assertIn("nothing written", out)
-        code, _, err = self.apply()
-        self.assertEqual(code, exits.SPEC_INVALID)
-        self.assertIn("secret file not found", err)
+        self.assertIn(f"applied to {self.conf}", out)
+
+    def test_after_the_first_boot_a_system_secret_file_is_still_checked(self):
+        # only the conf phase is skipped: a secret file outside `secrets`
+        # (hub, database, network, monitor) is refused before any change,
+        # by the dry run and by the apply alike
+        self.first_boot_over()
+        self.write_spec(SPEC + "hub:\n  api_key:\n"
+                        f"    file: {join(self.tmpdir, 'absent')}\n")
+        for extra in (("--dry-run",), ()):
+            code, _, err = self.apply(*extra)
+            self.assertEqual(code, exits.SPEC_INVALID, extra)
+            self.assertIn("hub.api_key", err)
+            self.assertIn("secret file not found", err)
+
+    def test_a_populated_conf_needs_no_secret_file(self):
+        with open(self.conf, "w") as fob:
+            fob.write("export ROOT_PASS=preseeded\n")
+        self.write_spec(SPEC + "secrets:\n  root_password:\n"
+                        f"    file: {join(self.tmpdir, 'absent')}\n")
+        for extra in (("--dry-run",), ()):
+            code, _, _ = self.apply(*extra)
+            self.assertEqual(code, exits.OK, extra)
 
     def test_a_failed_command_fails_its_field_and_the_exit_code(self):
         def failing(argv, **kwargs):
