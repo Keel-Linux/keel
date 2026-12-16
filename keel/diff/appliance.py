@@ -40,6 +40,7 @@ from keel.spec.validate_appliance import with_defaults
 from keel.spec.validate_firewall import declared_state
 from keel.system.firewall import allow_of, foretell, guard, settled
 from keel.system.fwstate import observe_firewall, table_digest
+from keel.system.hooks import RECORD, observe_hooks
 from keel.system.listeners import sees_every_process
 from keel.system.monitor import NOTIFY
 
@@ -89,6 +90,10 @@ LEGACY_VIP = (
     " valid. A new VIP is in the range. To move this one, declare a VIP"
     " of the range on both members and run keel vip pair again"
 )
+HOOKS_RUN = "keel spec apply --system runs the hooks: "
+HOOKS_REFUSED = ("apply refuses the step until each hook and its"
+                 " directory are root's and not writable by group or"
+                 " others")
 NOT_LIVE = ("the table the kernel holds is asked of nft on the live system"
             " only")
 NOT_APPLIED = (
@@ -161,10 +166,46 @@ def appliance_fields(declared: dict, root: str) -> list[FieldDiff]:
             continue
         status = SAME if value == wanted else DRIFT
         fields.append(FieldDiff(key, status, wanted, value or why))
+    if tree.root == LIVE_ROOT:
+        fields += hook_fields(states, resolved, tree.root)
     applied = facts.recorded is not None
     return (fields + monit_fields(declared, resolved, states, tree, applied)
             + firewall_fields(declared, resolved, states, tree)
             + etcd_fields(states, tree))
+
+
+def hook_fields(states: dict, resolved, root: str) -> list[FieldDiff]:
+    """overlays.<name>.hooks, for each overlay with state hooks, on the
+    live system only (keel#456): same when the record apply wrote after
+    the hooks last passed says the spec's state and the digest of the
+    hooks as they are now (keel.system.hooks), which is when apply runs
+    nothing; otherwise drift, with why"""
+    manifests = {state.name: state.manifest for state in resolved.overlays}
+    fields = []
+    for name, wanted in states.items():
+        found = observe_hooks(root, name, manifests.get(name) or {})
+        if found is None or not (found.hooks or found.problems):
+            continue
+        key = f"overlays.{name}.hooks"
+        if found.problems:
+            refused = "refused: " + "; ".join(found.problems)
+            fields.append(FieldDiff(key, DRIFT, wanted, refused,
+                                    note=HOOKS_REFUSED))
+            continue
+        if found.recorded == (wanted, found.digest):
+            fields.append(FieldDiff(key, SAME, wanted, wanted))
+            continue
+        record = "/" + RECORD.format(name=name)
+        if found.recorded is None:
+            observed = f"no record at {record}: the hooks never passed"
+        elif found.recorded[0] != wanted:
+            observed = f"{found.recorded[0]} recorded at {record}"
+        else:
+            observed = (f"{wanted} recorded at {record}, and the hooks"
+                        " changed since they last ran")
+        fields.append(FieldDiff(key, DRIFT, wanted, observed, note=(
+            HOOKS_RUN + ", ".join(hook.path for hook in found.hooks))))
+    return fields
 
 
 def vip_waiting(key: str, units: list) -> FieldDiff:

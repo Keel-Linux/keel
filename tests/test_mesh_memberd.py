@@ -172,7 +172,9 @@ class TestUnit(unittest.TestCase):
         self.assertEqual(run.calls[0], ("systemctl", "stop",
                                         "keel-mesh-members-listen"))
         argv = run.calls[1]
-        self.assertIn("--property=DynamicUser=yes", argv)
+        self.assertFalse(any("DynamicUser" in one for one in argv))
+        self.assertIn("--property=User=_keel-members", argv)
+        self.assertIn("--property=RemoveIPC=yes", argv)
         self.assertIn("--property=CapabilityBoundingSet=", argv)
         self.assertIn("--property=RuntimeDirectory=keel/mesh-members", argv)
         self.assertIn("--property=RuntimeDirectoryMode=0700", argv)

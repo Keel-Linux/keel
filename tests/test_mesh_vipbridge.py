@@ -382,7 +382,9 @@ class TestTheUnit(Pair):
                                          lambda argv: "")
         argv = run.calls[-1]
         self.assertEqual(run.calls[0], ("systemctl", "stop", vipbridge.UNIT))
-        for one in ("--property=DynamicUser=yes",
+        self.assertFalse(any("DynamicUser" in one for one in argv))
+        for one in ("--property=User=_keel-vip",
+                    "--property=RemoveIPC=yes",
                     "--property=CapabilityBoundingSet=",
                     f"--property=NetworkNamespacePath=/proc/{os.getpid()}"
                     "/ns/net", "--setenv=PYTHONPATH=/opt/keel"):

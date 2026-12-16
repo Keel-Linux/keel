@@ -835,7 +835,7 @@ def driver() -> None:
         fob.write("1\n")
     shutil.copytree(os.path.dirname(os.path.dirname(os.path.abspath(
         memberd.__file__))), os.path.join(LISTENER_HOME, "keel"))
-    # the listener's dynamic user reads the copy of keel it runs
+    # the listener's user (not root) reads the copy of keel it runs
     for where, dirs, files in os.walk(LISTENER_HOME):
         os.chmod(where, 0o755)
         for name in files:

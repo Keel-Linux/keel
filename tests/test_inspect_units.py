@@ -96,6 +96,15 @@ class TestWords(unittest.TestCase):
         self.assertEqual(UnitState("a", "disabled", "failed").describe(),
                          "a disabled and failed")
 
+    def test_activating_is_not_up(self):
+        """keel#456: a unit that loops in auto-restart says activating;
+        it runs only when systemd says active (or reloads while active)"""
+        for word in ("active", "reloading", "refreshing"):
+            self.assertTrue(UnitState("a", "enabled", word).is_up, word)
+        for word in ("activating", "failed", "inactive", "deactivating",
+                     None):
+            self.assertFalse(UnitState("a", "enabled", word).is_up, word)
+
 
 class TestOverlayState(unittest.TestCase):
     ON = UnitState("crowdsec.service", "enabled", "active")
@@ -135,6 +144,15 @@ class TestOverlayState(unittest.TestCase):
             overlay_state([UnitState("crowdsec.service", "enabled",
                                      "failed")]),
             (None, "crowdsec.service enabled and failed"))
+
+    def test_a_unit_that_is_activating_is_not_enabled(self):
+        """keel#456: anubis@keel.service failed at each start and systemd
+        restarted it (auto-restart): is-active said activating, and diff
+        said the overlay was the same (enabled)"""
+        self.assertEqual(
+            overlay_state([UnitState("anubis@keel.service", "enabled",
+                                     "activating")]),
+            (None, "anubis@keel.service enabled and activating"))
 
 
 

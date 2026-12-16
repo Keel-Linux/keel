@@ -2,8 +2,8 @@
 """One enrolment: the listener's checks and the root side (decision 0098)
 
 The listener is keel mesh's (keel.mesh.listener.run, keel.mesh.bridge):
-a unit with a dynamic user and no capability, its TLS key in memory
-only, never the HMAC key. It reads two requests: `GET
+a unit of the system user _keel-invite with no capability, its TLS key
+in memory only, never the HMAC key. It reads two requests: `GET
 /access/<id>/enrol.sh`, the script, and `POST /access/<id>` with the
 computer's public key and its proof. It checks the shape and hands what
 passed to the root side, which checks the proof, writes the computer

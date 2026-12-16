@@ -1101,7 +1101,11 @@ runs. The units are those of the overlay's processes, in its manifest's
 order:
 
 - `enabled`: `systemctl enable` for a unit that is not, then `systemctl
-  start` for one that is not running;
+  start` for one that is not active. A unit that is `activating` is
+  started too (keel#456): the start waits for the job that runs, and
+  a unit in a restart loop (`Restart=` after a failure, which
+  `systemctl is-active` also says is `activating`) fails it, so the step
+  fails and its state hooks do not run;
 - `disabled`: `systemctl stop` for a unit that runs, then `systemctl
   disable` for one that is enabled, in the reverse order.
 
@@ -1145,7 +1149,12 @@ only when either differs, or when there is no record: a second run
 changes nothing, the first run on a new machine runs every hook once,
 `disabled` ones included, and a hook installed or upgraded later runs at
 the next apply. A hook that fails fails the step with its output, and
-nothing is recorded, so the next run tries again. Under `--root` no hook
+nothing is recorded, so the next run tries again. A unit of the overlay
+that does not start fails the step too, before its hooks: they are
+skipped, nothing is recorded, apply exits 16, and the next run starts
+the unit and runs the hooks again (keel#456). `keel diff` compares the
+record with what apply records now (`overlays.<name>.hooks`,
+docs/diff.md). Under `--root` no hook
 runs and nothing is recorded; the step says "not run under --root" and
 nothing else about them: a hook acts on running services.
 
@@ -1786,7 +1795,10 @@ allowed-ips ADDRESS/128` and `wg set <iface> peer KEY remove` for a peer
 the spec does not declare, read from `wg show <iface> allowed-ips`; a
 change of the `[Interface]` lines restarts the unit. The database relay
 units are written beside it, systemd is reloaded, and each relay socket
-is enabled and started. A file of keel's path that keel did not write is
+is enabled and started. A relay `.service` that keel wrote before and
+that changes (the `DynamicUser=yes` of keel before 0.23.177, keel#455)
+is written again, and its proxy is restarted if it runs; one that does
+not run starts as the new file says at the next connection. A file of keel's path that keel did not write is
 never replaced: the step is refused. A spec without the section stops
 and disables the unit and the relays, and removes keel's files; the key
 file stays.

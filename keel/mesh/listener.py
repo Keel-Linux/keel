@@ -1,15 +1,16 @@
 # Copyright (c) 2026 KeelLinux maintainers
 """The invite's listener, the only part that faces the network (0048)
 
-It runs without privileges: as a DynamicUser unit with no capability
-(keel.mesh.bridge starts it), it holds the invite's TLS key in memory
-only, never the invite's HMAC key, and it can change nothing on the
-machine. It does TLS, reads one HTTP request per connection, and checks
-what it can without the key (keel.mesh.admit.parsed: the shape, the
-invite id, the time; and the nonce); it hands what passed, as the bytes
-it received, to its backend, the Admitter behind the bridge, which
-verifies the HMAC, checks the rest again and decides. A compromised
-listener can therefore forge nothing the root side accepts.
+It runs without privileges: as the system user _keel-invite (keel.users)
+with no capability (keel.mesh.bridge starts it), it holds the invite's
+TLS key in memory only, never the invite's HMAC key, and it can change
+nothing on the machine. It does TLS, reads one HTTP request per
+connection, and checks what it can without the key
+(keel.mesh.admit.parsed: the shape, the invite id, the time; and the
+nonce); it hands what passed, as the bytes it received, to its backend,
+the Admitter behind the bridge, which verifies the HMAC, checks the rest
+again and decides. A compromised listener can therefore forge nothing
+the root side accepts.
 
 Against someone scanning or holding the port:
 

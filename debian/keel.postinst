@@ -18,6 +18,13 @@
 # does not start (--no-start, decision 0073): so the upgrade leaves it
 # as it found it.
 #
+# It makes the system users keel's unprivileged units run as
+# (keel.users, keel#455), before debhelper's section starts
+# keel-mesh-members.service, whose listener runs as one of them. No
+# keel unit uses DynamicUser: on an Incus host with kernel 6.1 and
+# AppArmor, systemd cannot lock the socket that holds a dynamic UID,
+# and the unit fails with 217/USER. A user that exists is kept.
+#
 # A relay the old confconsole screen wrote (/etc/postfix/sasl_passwd,
 # TLS may, no port 465 mode) moves once to what keel writes, with TLS
 # encrypt and the password kept: keel mail adopt (handbook 0092,
@@ -35,6 +42,17 @@ fi
 
 if [ "$1" = "configure" ] && [ ! -d "${DPKG_ROOT:-}/etc/keel/secrets" ]; then
     install -d -m 0700 "${DPKG_ROOT:-}/etc/keel/secrets"
+fi
+
+if [ "$1" = "configure" ]; then
+    # one user for each function: the database relays of network.access,
+    # an invite's listeners, the members' listener, the VIP's controller
+    # adduser keeps a system user that exists, and fails (so does the
+    # configure) for a user of that name that is not a system user
+    for user in _keel-relay _keel-invite _keel-members _keel-vip; do
+        adduser --system --group --no-create-home --home /nonexistent \
+            --quiet "$user"
+    done
 fi
 
 if [ "$1" = "configure" ] && command -v keel >/dev/null 2>&1; then

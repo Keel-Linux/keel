@@ -332,7 +332,9 @@ class TestUnit(unittest.TestCase):
         self.assertEqual(argv[:5], (
             "systemd-run", "--unit=keel-mesh-listen@0123456789abcdef",
             "--collect", "--quiet", "--property=RuntimeMaxSec=60"))
-        for one in ("DynamicUser=yes", "NoNewPrivileges=yes",
+        self.assertFalse(any("DynamicUser" in one for one in argv))
+        for one in ("User=_keel-invite", "RemoveIPC=yes",
+                    "NoNewPrivileges=yes",
                     "PrivateTmp=yes", "ProtectSystem=strict",
                     "ProtectHome=yes", "CapabilityBoundingSet=",
                     "AmbientCapabilities=", "SystemCallFilter=@system-service",

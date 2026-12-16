@@ -542,7 +542,7 @@ As an invite is (keel#75), the channel is two processes:
   `keel-mesh-members.service` (started by `keel-mesh-members.path` once
   the node holds a mesh identity), which alone holds the spec, the trust
   store and the signing key. It starts the listener as the transient
-  unit `keel-mesh-members-listen`, with `DynamicUser=yes`, no
+  unit `keel-mesh-members-listen`, as the system user `_keel-members`, no
   capability and the sandbox of the invite's listener (below, "The
   listener"), connects to the unix socket the listener binds in its
   RuntimeDirectory (`/run/keel/mesh-members`, 0700, the socket 0600),
@@ -1498,15 +1498,45 @@ on the machine. An invite has two processes:
   invite, writes the spec and applies it (keel.mesh.admit,
   keel.mesh.bridge);
 - **the listener**, `keel-mesh-listen@<id>` running `keel mesh listen`,
-  with `DynamicUser=yes`, an empty `CapabilityBoundingSet=` and
-  `AmbientCapabilities=`, `NoNewPrivileges`, `PrivateTmp`,
-  `PrivateDevices`, `ProtectSystem=strict`, `ProtectHome`, the kernel,
-  clock, hostname and cgroup protections, `RestrictAddressFamilies=AF_INET
-  AF_INET6 AF_UNIX`, `RestrictNamespaces`, `SystemCallFilter=@system-service`,
+  as the system user `_keel-invite`, an empty `CapabilityBoundingSet=`
+  and `AmbientCapabilities=`, `NoNewPrivileges`, `RemoveIPC`,
+  `PrivateTmp`, `PrivateDevices`, `ProtectSystem=strict`, `ProtectHome`,
+  the kernel, clock, hostname and cgroup protections,
+  `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`,
+  `RestrictNamespaces`, `SystemCallFilter=@system-service`,
   `MemoryMax=64M`, `TasksMax=32` and `LimitNOFILE=64`. It refuses to run
   if it holds any capability. It does TLS 1.3 on the invite's TCP port,
   on every address (IPv6 and IPv4; so a `--port` under 1024 cannot be
   bound), and the checks below.
+
+**The users** (keel#455). No unit of keel uses `DynamicUser=`. On an
+Incus host with Debian 12 (kernel 6.1) and AppArmor, systemd cannot
+lock the unix socket pair that holds a dynamic user's UID, and the unit
+fails with status 217/USER. keel's postinst makes one system user for
+each function (`adduser --system --group --no-create-home --home
+/nonexistent`), and the unit names it with `User=`:
+
+- `_keel-invite`: the listeners of an invite, `keel-mesh-listen@<id>`
+  and `keel-access-listen@<id>` (`network.access`, docs/spec.md);
+- `_keel-members`: the members' listener, `keel-mesh-members-listen`;
+- `_keel-vip`: the VIP's controller, `keel-vip-control` (docs/vip.md),
+  which holds etcd's client key;
+- `_keel-relay`: the database relays of `network.access` (docs/spec.md).
+
+So a process of one function cannot signal or read the processes of
+another. The processes of one function share their user (two invites
+open at the same time, or the relays of two ports), so keel keeps them
+apart in other ways: each listener and the VIP's controller sets no new
+privileges on its process and makes it not dumpable before it takes a
+key (`PR_SET_NO_NEW_PRIVS`, `PR_SET_DUMPABLE`), so a
+sibling cannot ptrace it or open its `/proc/<pid>/mem` and
+`/proc/<pid>/fd`; the sandbox denies `process_vm_readv` and
+`process_vm_writev`; and a listener takes its helper's connection from
+root alone, never from its own user. A sibling can still send it a
+signal, which stops it but reads nothing. `RemoveIPC=yes` is what `DynamicUser=yes` implied: the IPC objects
+of the user go when its last unit stops. On that host `PrivateNetwork=`
+and `PrivateIPC=` start a unit but give it no namespace, so no unit of
+keel relies on them.
 
 The listener's unit is bound to the root helper's (`BindsTo=` and
 `After=`): systemd stops the listener when the invite's unit stops, by
@@ -1521,8 +1551,8 @@ why`) and the invite as `ended unused before its expiry`, never as
 `expired unused`.
 
 The listener binds the bridge's unix socket, mode 0600, in its own
-RuntimeDirectory, `/run/keel/mesh-listen-<id>`, mode 0700 and its dynamic
-user's, so no other user can reach it; it takes one connection, from
+RuntimeDirectory, `/run/keel/mesh-listen-<id>`, mode 0700 and the user
+`_keel-invite`'s, so no other user can reach it; it takes one connection, from
 root, and removes the socket. The helper connects and reads the peer's
 credentials (SO_PEERCRED) before it sends anything: not root, and the
 unit's MainPID as systemd names it (`systemctl show -p MainPID`). A

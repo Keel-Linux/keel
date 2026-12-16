@@ -117,7 +117,14 @@ class TestFiles(unittest.TestCase):
         # to every other interface instead
         self.assertNotIn("BindToDevice", socket)
         self.assertIn("systemd-socket-proxyd 127.0.0.1:5432\n", service)
-        self.assertIn("DynamicUser=yes\n", service)
+        # keel#455: a static system user, never DynamicUser (an Incus host
+        # with kernel 6.1 and AppArmor refuses its lock: 217/USER)
+        self.assertNotIn("DynamicUser", service)
+        self.assertIn("User=_keel-relay\n", service)
+        for one in ("RemoveIPC=yes", "RestrictSUIDSGID=yes",
+                    "NoNewPrivileges=yes", "ProtectSystem=strict",
+                    "PrivateTmp=yes", "CapabilityBoundingSet="):
+            self.assertIn(one + "\n", service)
         self.assertEqual(acc.relay_socket_units(files),
                          ("keel-access-relay-5432.socket",))
 

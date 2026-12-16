@@ -26,7 +26,7 @@ from keel.inspect.tree import File
 from keel.inspect.units import UnitState
 from keel.manifest.facts import gather
 from keel.system.actions import Note, Plan, Refuse, Run, WriteFile
-from keel.system.appliance import MANIFEST_MONIT, plan_appliance
+from keel.system.appliance import MANIFEST_MONIT, plan_appliance, start
 from keel.system.appstate import (
     ApplianceState,
     CrowdsecState,
@@ -226,6 +226,92 @@ class FailingRuns(Effects):
         return super().apply(action)
 
 
+class StartFails(Effects):
+    """systemctl start of anubis.service fails, as it did for
+    anubis@keel.service on an Incus host (keel#455); every other Run
+    passes and is kept"""
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.runs = []
+
+    def apply(self, action):
+        if isinstance(action, Run):
+            self.runs.append(action.argv)
+            if action.argv == ("systemctl", "start", "anubis.service"):
+                return ("systemctl exited 1: Job for anubis.service failed"
+                        " because the control process exited with error"
+                        " code")
+            return None
+        return super().apply(action)
+
+
+class TestAUnitThatDoesNotStart(HookCase):
+    """keel#456: apply said `start anubis@keel.service: failed`, did not
+    run the state hook or write the record, and exited 16; the next
+    apply ran the hook again"""
+
+    RECORD_PATH = RECORD.format(name="anubis")
+
+    def apply_once(self, active: str) -> tuple:
+        state = self.state(units={**units(), "anubis.service": UnitState(
+            "anubis.service", "enabled", active)})
+        effects = StartFails(self.tmpdir)
+        outcome = execute(self.plan(ADVANCED, state), effects)
+        lines = [line for line in outcome.lines
+                 if line.startswith("overlays.anubis")]
+        return outcome, effects.runs, lines
+
+    def test_a_failed_start_runs_no_hook_and_records_nothing(self):
+        for active in ("failed", "activating", "inactive"):
+            with self.subTest(active=active):
+                outcome, runs, lines = self.apply_once(active)
+                self.assertIn(("systemctl", "start", "anubis.service"), runs)
+                self.assertNotIn((FRONT, "enabled"), runs)
+                self.assertIn("overlays.anubis: start anubis.service"
+                              " (systemctl start anubis.service): failed:"
+                              " systemctl exited 1", lines[0])
+                self.assertTrue(any(line.startswith(
+                    f"overlays.anubis: skipped: run {FRONT}")
+                    for line in lines), lines)
+                self.assertGreaterEqual(outcome.failed, 1)
+                self.assertFalse(os.path.exists(
+                    join(self.tmpdir, self.RECORD_PATH)))
+
+    def test_the_next_apply_runs_the_hook_again(self):
+        self.apply_once("failed")
+        # nothing recorded: observe gives no record, and the plan runs
+        # the start and the hook again
+        state = self.state(units={**units(), "anubis.service": UnitState(
+            "anubis.service", "enabled", "active")})
+        found = self.steps(ADVANCED, state)["overlays.anubis"]
+        self.assertEqual([a.argv for a in found if isinstance(a, Run)],
+                         [(FRONT, "enabled")])
+        self.assertEqual(found[-1].path, self.RECORD_PATH)
+
+
+class TestStart(unittest.TestCase):
+    """keel.system.appliance.start: what runs is restarted when its
+    configuration changed, activating included; what is not up is
+    started (keel#456)"""
+
+    def argvs(self, active: str, made: bool) -> list:
+        found = UnitState("anubis.service", "enabled", active)
+        return [action.argv for action in start(
+            ("systemctl",), "anubis.service", found, True, made)]
+
+    def test_each_word(self):
+        restart = [("systemctl", "restart", "anubis.service")]
+        begin = [("systemctl", "start", "anubis.service")]
+        for active, made, wanted in (
+                ("active", False, []), ("active", True, restart),
+                ("activating", True, restart),
+                ("activating", False, begin), ("failed", False, begin),
+                ("failed", True, begin), ("inactive", True, begin)):
+            with self.subTest(active=active, made=made):
+                self.assertEqual(self.argvs(active, made), wanted)
+
+
 class TestExecute(HookCase):
     def test_a_failing_hook_fails_the_step_and_leaves_no_record(self):
         outcome = execute(self.plan(ADVANCED), FailingRuns(self.tmpdir))
@@ -378,6 +464,17 @@ class TestObserve(ManifestCase):
         unreadable = self.observe().digest
         os.chmod(full, 0o755)
         self.assertNotEqual(self.observe().digest, unreadable)
+
+    def test_a_hook_that_is_a_fifo_is_not_read(self):
+        """diff reads the hooks as root (keel#456): a FIFO would hold
+        the read; it is refused and given no content"""
+        os.makedirs(join(self.root, CORAZA.lstrip("/") + ".d"))
+        os.mkfifo(join(self.root, CORAZA.lstrip("/") + ".d", "10fifo"))
+        executable(self.root, CORAZA)
+        found = self.observe()
+        self.assertTrue(any("is not a regular file" in one
+                            for one in found.problems), found.problems)
+        self.assertEqual(len(found.digest), 64)
 
     def test_the_record_is_read_back(self):
         executable(self.root, CORAZA)

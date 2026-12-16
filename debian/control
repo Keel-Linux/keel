@@ -19,6 +19,7 @@ Architecture: all
 Depends:
  python3 (>= 3.12),
  python3-yaml,
+ adduser,
  zstd,
  gpgv,
  openssl,

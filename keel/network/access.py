@@ -25,6 +25,7 @@ works with no change on the node. A peer's AllowedIPs is its /128 only.
 import ipaddress
 import re
 
+from keel import users
 from keel.network.wireguard import KEY_PATH_RE, OVERLAY_MTU, POST_UP
 
 DEFAULT_INTERFACE = "keel-access"
@@ -208,14 +209,27 @@ def relay_files(access: dict, doc: dict,
             "",
             "[Service]",
             f"ExecStart={PROXYD} {RELAY_TARGET}:{number}",
-            "DynamicUser=yes",
+            # a static user, never DynamicUser (keel#455)
+            f"User={users.RELAY}",
             "NoNewPrivileges=yes",
+            "RestrictSUIDSGID=yes",
+            "RemoveIPC=yes",
             "ProtectSystem=strict",
             "ProtectHome=yes",
             "PrivateTmp=yes",
             "PrivateDevices=yes",
             "CapabilityBoundingSet=",
             "RestrictAddressFamilies=AF_INET AF_INET6",
+            "ProtectKernelTunables=yes",
+            "ProtectKernelModules=yes",
+            "ProtectKernelLogs=yes",
+            "ProtectControlGroups=yes",
+            "RestrictNamespaces=yes",
+            "LockPersonality=yes",
+            "MemoryDenyWriteExecute=yes",
+            "SystemCallFilter=@system-service",
+            # the relays share a user: no reading of a sibling's memory
+            "SystemCallFilter=~process_vm_readv process_vm_writev",
             "SystemCallArchitectures=native",
         )) + "\n"
     return files

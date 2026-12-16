@@ -18,7 +18,7 @@ keel-vip.service run: the members' channel (its root helper, and the
 listener as a process of its own with every capability dropped, as
 tests/mesh_netns.py runs it), and keel vip tend as a transient systemd
 unit joined to the node's namespace, with keel-vip.service's sandbox,
-which starts the VIP's controller as its own unit with a dynamic user
+which starts the VIP's controller as its own unit as the user _keel-vip
 and no capability (keel.mesh.vipbridge): the hardening of both is read
 from the kernel. A and B are paired with `keel vip pair` first.
 The driver tells a node's agent to run `keel vip promote` and reads
@@ -352,6 +352,20 @@ def wait_until(test, seconds: float, step: float = 0.2) -> float | None:
     return None
 
 
+def system_users() -> None:
+    """The users keel's postinst makes (keel.users, keel#455): the
+    controller's unit names _keel-vip, and the job's container has no
+    keel package"""
+    from keel import users
+    for name in users.SYSTEM_USERS:
+        if subprocess.run(["getent", "passwd", name],
+                          capture_output=True).returncode != 0:
+            # useradd: passwd is required, adduser only important
+            sh("useradd", "--system", "--user-group", "--no-create-home",
+               "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin",
+               name)
+
+
 def driver(play=None) -> None:
     """The three nodes, etcd, the agents and the helpers, then `play`
     (scenario by default) under the sampler; the RESULT line"""
@@ -363,12 +377,13 @@ def driver(play=None) -> None:
         fob.write("1\n")
     shutil.copytree(os.path.dirname(os.path.dirname(os.path.abspath(
         memberd.__file__))), os.path.join(LISTENER_HOME, "keel"))
-    # the controller's dynamic user reads the copy of keel it runs
+    # the controller's user (_keel-vip) reads the copy of keel it runs
     for where, dirs, files in os.walk(LISTENER_HOME):
         os.chmod(where, 0o755)
         for name in files:
             os.chmod(os.path.join(where, name), 0o644)
     os.environ["KEEL_VIP_LISTENER_HOME"] = LISTENER_HOME
+    system_users()
     # wg, where the helper, root without CAP_DAC_OVERRIDE, can reach it
     # (a checkout's tool directory may be in a home it cannot traverse)
     os.makedirs(TOOLS, mode=0o755, exist_ok=True)
@@ -456,7 +471,7 @@ def driver(play=None) -> None:
 
 # keel-overlay-vip's keel-vip.service, as a transient unit in a node's
 # namespace: the root helper, which starts the controller as its own
-# unit with a dynamic user and no capability (keel.mesh.vipbridge)
+# unit as the user _keel-vip with no capability (keel.mesh.vipbridge)
 # PrivateTmp is left out here alone: the nodes' scratch roots are in the
 # host's temporary directory, which it would hide; each helper's
 # temporary files (openssl's) go under its root instead
@@ -548,7 +563,7 @@ def main_pid(unit: str) -> int:
 
 def wait_for_hardening(roots: list[str]) -> dict:
     """The helper's and the controller's processes, as the kernel sees
-    them: the controller a dynamic user with no capability"""
+    them: the controller the user _keel-vip with no capability"""
     from keel.mesh import vipbridge
     found = {}
     for index, root in enumerate(roots):
@@ -556,6 +571,11 @@ def wait_for_hardening(roots: list[str]) -> dict:
         # the controller itself, once systemd's executor exec'd it: before,
         # the MainPID is systemd's, with systemd's capabilities
         wait_until(lambda: b"control" in cmdline(main_pid(control)), 60)
+        # and once the controller set no new privileges on itself
+        # (keel.mesh.bridge.confine, keel#455): exec'd, it still loads
+        # Python first. A controller that never sets it fails the test
+        wait_until(lambda: status_of(main_pid(control)).get(
+            "NoNewPrivs") == "1", 30)
         helper = f"keel-vip-test-{NAMES[index]}"
         found[NAMES[index]] = {
             "helper": status_of(main_pid(helper)),

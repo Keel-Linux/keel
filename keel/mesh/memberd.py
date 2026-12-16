@@ -4,10 +4,11 @@
 As keel#75 splits an invite (keel.mesh.bridge), the members' channel is
 two processes:
 
-- **the root helper**, `keel mesh members` in keel-mesh-members.service,
-  which alone holds the spec, the trust store and this node's signing
-  key. It starts the listener as its own unit, keel-mesh-members-listen,
-  with a dynamic user, no capability and the sandbox of
+- **the root helper**, `keel mesh members` in
+  keel-mesh-members.service, which alone holds the spec, the trust store
+  and this node's signing key. It starts the listener as its own unit,
+  keel-mesh-members-listen, as the system user _keel-members
+  (keel.users), with no capability and the sandbox of
   keel.mesh.bridge.LISTENER_PROPERTIES, connects to the unix socket the
   listener binds in its RuntimeDirectory (/run/keel/mesh-members, 0700,
   the socket 0600), checks with SO_PEERCRED that the other end is the
@@ -41,7 +42,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 
-from keel import exits
+from keel import exits, users
 from keel.mesh import (
     bridge,
     etcd,
@@ -240,6 +241,7 @@ def start_unit(path: str, run: Callable[[tuple[str, ...]], str | None],
     problem = run(("systemd-run", f"--unit={UNIT}", "--collect", "--quiet",
                    f"--property=RuntimeDirectory={RUNTIME}",
                    "--property=RuntimeDirectoryMode=0700",
+                   f"--property=User={users.MEMBERS}",
                    *(f"--property={one}"
                      for one in bridge.LISTENER_PROPERTIES),
                    "--description=keel: the unprivileged listener of the"
@@ -260,7 +262,11 @@ def listen(path: str, clock: Callable[[], datetime],
         log(f"the members' listener runs without capabilities, and this"
             f" process has {found:#x}: refused")
         return exits.APPLY_FAILED
-    sock = bridge.helper(path, os.getuid())
+    if not bridge.confine():
+        log("the members' listener could not set no new privileges"
+            " and not dumpable: refused")
+        return exits.APPLY_FAILED
+    sock = bridge.helper(path, bridge.HELPER_UID)
     if sock is None:
         log(f"no root helper came to {path} within {bridge.CONNECT_WAIT} s")
         return exits.APPLY_FAILED

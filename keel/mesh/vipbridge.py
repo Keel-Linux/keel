@@ -7,18 +7,18 @@
   node's signing key, and alone adds or removes the VIP on wg0 and sets
   a peer's allowed-ips, each after checking it against the pair record
   (keel.mesh.vipetcd.Ops). It starts the controller as the transient
-  unit keel-vip-control, with a dynamic user, no capability, the
-  sandbox of keel.mesh.bridge.LISTENER_PROPERTIES and the helper's own
-  network namespace. The helper binds a fresh abstract unix socket name
-  of that namespace (16 random bytes) before it starts the controller and
-  gives it the name, so no process can sit on it first; it takes the
-  connection only from the unit's MainPID, not root, by SO_PEERCRED, and
-  the controller takes it only from root. It sends it what it needs:
-  the facts, and etcd's root certificate, this member's certificate and
-  its key as memfds, so the key is written nowhere the controller could
-  keep it; when the files change (a renewal, keel mesh etcd reissue)
-  it writes them again into the same memfds (`refreshed`), which the
-  controller's next call reads;
+  unit keel-vip-control, as the system user _keel-vip (keel.users), with
+  no capability, the sandbox of keel.mesh.bridge.LISTENER_PROPERTIES and
+  the helper's own network namespace. The helper binds a fresh abstract
+  unix socket name of that namespace (16 random bytes) before it starts
+  the controller and gives it the name, so no process can sit on it
+  first; it takes the connection only from the unit's MainPID, not root,
+  by SO_PEERCRED, and the controller takes it only from root. It sends
+  it what it needs: the facts, and etcd's root certificate, this
+  member's certificate and its key as memfds, so the key is written
+  nowhere the controller could keep it; when the files change (a
+  renewal, keel mesh etcd reissue) it writes them again into the same
+  memfds (`refreshed`), which the controller's next call reads;
 - **the controller**, `keel vip control SOCKET`, which refuses to run
   with any capability, faces etcd and the overlay (keel.mesh.vipetcd's
   Controller), and asks the root side for every change of the machine,
@@ -39,7 +39,7 @@ import threading
 import time
 from collections.abc import Callable
 
-from keel import exits
+from keel import exits, users
 from keel.mesh import bridge, etcdstate, memberd, vipetcd, vipunit
 from keel.mesh.bridge import BridgeError, Unit, capabilities, line, send
 from keel.mesh.channel import pem_fds
@@ -101,6 +101,7 @@ def start_unit(path: str, run: Callable[[tuple[str, ...]], str | None],
                    # (keel#383); a unit file must never name this
                    # transient unit, or systemd-run refuses to start it
                    f"--property=Before={HOLD_UNIT}",
+                   f"--property=User={users.VIP}",
                    *(f"--property={one}"
                      for one in bridge.LISTENER_PROPERTIES),
                    *((f"--setenv=PYTHONPATH={pythonpath}",)
@@ -507,6 +508,10 @@ def control(path: str, err: Callable[[str], None],
     if found != 0:
         err(f"the VIP's controller runs without capabilities, and this"
             f" process has {found:#x}: refused")
+        return exits.APPLY_FAILED
+    if not bridge.confine():
+        err("the VIP's controller could not set no new privileges"
+            " and not dumpable: refused")
         return exits.APPLY_FAILED
     sock = connected_to_helper(path)
     if sock is None:

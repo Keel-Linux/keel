@@ -333,8 +333,9 @@ cluster, split as keel#75 splits an invite:
   alone holds the state, the trust store and the signing key, and alone
   adds or removes the address and sets a peer's allowed-ips, each
   checked against the pair record. It starts the controller as the
-  transient unit `keel-vip-control`, with a dynamic user, no capability
-  and the listener's sandbox, in its own network namespace. They meet on
+  transient unit `keel-vip-control`, as the system user `_keel-vip`
+  (keel#455, docs/mesh.md), no capability and the listener's sandbox,
+  in its own network namespace. They meet on
   an abstract unix socket of that namespace, under a fresh name of 16
   random bytes the helper binds before it starts the controller and
   hands to it, so no process can take the name first: each end checks
