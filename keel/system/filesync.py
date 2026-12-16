@@ -99,6 +99,7 @@ from keel.system.filesync_io import (  # noqa: F401
     SECRET_MODE, STATE_FILE, folder_id)
 
 OVERLAY = "syncthing"
+SIMPLE = "simple"
 USER = "syncthing"
 UNIT = "syncthing.service"
 CONFIG = f"{HOME}/config.xml"
@@ -521,8 +522,10 @@ def undeclared_problem(root: str, doc: dict) -> str | None:
     node's mode, but the spec does not write `overlays.syncthing` out.
     A manifest default is not enough (0027, 0041): without the key the
     pair forms with the files off, and the one-writer rule is not kept
-    for them (keel#224). A spec that says `disabled` is a choice"""
-    if OVERLAY in (doc.get("overlays") or {}):
+    for them (keel#224). A spec that says `disabled` is a choice. A
+    simple node forms no pair (decision 0028): there the manifest default
+    is enough, and the spec checks only warn, as keel diff does"""
+    if OVERLAY in (doc.get("overlays") or {}) or _mode(doc) == SIMPLE:
         return None
     resolved = _resolved(root, doc)
     if not applies({**doc, "overlays": {**(doc.get("overlays") or {}),

@@ -688,6 +688,13 @@ class TestTheUndeclaredOverlay(SyncCase):
         self.assertIn("overlays.syncthing", said.call_args.args[0])
         observed.assert_not_called()
 
+    def test_a_simple_node_without_the_overlay_is_not_refused(self):
+        # no pair forms in the simple mode (decision 0028): the manifest
+        # default is enough, a warning as keel diff gives it, no error
+        document = doc(mode="simple")
+        del document["overlays"]
+        self.assertIsNone(self.undeclared(document))
+
     def test_a_spec_that_declares_the_overlay_is_not_refused(self):
         self.assertIsNone(self.undeclared(doc()))
 

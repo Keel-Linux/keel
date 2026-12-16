@@ -47,11 +47,16 @@ from keel.spec.validate_store import validate_object_store
 
 def validate(doc: dict, *, check_secret_files: bool = True,
              facts: ManifestFacts | None = None,
-             paired_vips: tuple[str, ...] = ()) -> list[str]:
+             paired_vips: tuple[str, ...] = (),
+             check_conf_secrets: bool | None = None) -> list[str]:
     """Return a list of error messages, empty when the document is valid
 
     With `check_secret_files` false, a `file:` secret reference is still
     checked for structure, but the file itself is not looked at.
+    `check_conf_secrets`, when given, decides it for the `secrets`
+    section alone, which only the conf phase reads (handbook 0106: an
+    apply after the first boot reads no conf secret, but its system
+    phase still reads the files of database, hub, network and monitor).
 
     `facts` are what the manifests of the spec's appliance declare
     (keel.manifest.facts), which a caller that knows the root gathers:
@@ -79,7 +84,9 @@ def validate(doc: dict, *, check_secret_files: bool = True,
             errors.append(f"{key}: unknown top level key")
 
     errors.extend(_validate_instance(doc.get("instance")))
-    errors.extend(_validate_secrets(doc, check_secret_files, facts))
+    errors.extend(_validate_secrets(
+        doc, check_secret_files if check_conf_secrets is None
+        else check_conf_secrets, facts))
     errors.extend(_validate_app(doc.get("app")))
     errors.extend(_validate_hub(doc.get("hub"), check_secret_files))
     errors.extend(_validate_security(doc.get("security")))
