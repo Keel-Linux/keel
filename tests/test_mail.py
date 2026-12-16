@@ -585,3 +585,30 @@ class TestSecurityReview(unittest.TestCase):
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
         import shutil
         shutil.rmtree(root)
+
+
+class TestNoRecipientRewrite(unittest.TestCase):
+    """smtp_generic_maps also rewrites the recipients: a catch-all sent a
+    password reset for a Gmail address to the send_as mailbox (field
+    report of 2026-12-16). keel never writes it, and removes one set by
+    hand, with a relay and with direct delivery."""
+
+    STOPGAP = DEBIAN_MAIN + (
+        "smtp_generic_maps = regexp:/etc/postfix/generic_relay\n")
+
+    def test_a_stopgap_generic_map_is_removed(self):
+        for doc in (with_relay(send_as="me@example.org"), DOC,
+                    {**DOC, "mail": {"relay": "skip"}}):
+            [main] = written(actions(doc, mail_state(main=self.STOPGAP)),
+                             mailconf.MAIN_CF)
+            self.assertNotIn("smtp_generic_maps", main.content)
+            self.assertIn("myhostname", main.content)
+
+    def test_the_rewrite_names_only_the_sender(self):
+        values = mailconf.wanted(
+            {**RELAY, "send_as": "me@example.org"}, DOC)
+        self.assertIsNone(values["smtp_generic_maps"])
+        self.assertEqual(values["sender_canonical_classes"],
+                         "envelope_sender")
+        self.assertNotIn("recipient", " ".join(
+            str(v) for v in values.values() if v))

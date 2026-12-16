@@ -34,6 +34,9 @@ keel (0.23.176) unstable; urgency=medium
     WriteFile holds its content out of its repr; keel mail test reads
     only the lines of the postfix uid; a broken line of postqueue -j is
     skipped.
+  * smtp_generic_maps is removed from main.cf with a mail section: it
+    also rewrites the recipients, so a catch-all set by hand sent each
+    message to the send_as mailbox (field report of 2026-12-16).
 
  -- Marcos Mendez <mendez.foto@gmail.com>  Wed, 16 Dec 2026 16:00:00 +0000
 

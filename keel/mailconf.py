@@ -35,6 +35,10 @@ RELAY_SETTINGS = (
     "smtp_header_checks", "notify_classes", "myhostname", "myorigin",
     # a policy table could lower the TLS of the relay again
     "smtp_tls_policy_maps",
+    # generic maps rewrite the recipients too: a catch-all sends each
+    # message to the send_as mailbox (field report, 2026-12-16), so one set
+    # by hand is removed; the sender rewrite is sender_canonical_maps
+    "smtp_generic_maps",
 )
 DIRECT_LEVEL = "may"
 MAP_MODE = 0o600
