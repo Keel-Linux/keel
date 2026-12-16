@@ -166,14 +166,14 @@ class TestCheck(unittest.TestCase):
     NEW = {"queue_name": "deferred", "arrival_time": NOW - 60,
            "recipients": [{"address": "a@x"}]}
     ACTIVE = {"queue_name": "active", "arrival_time": NOW - 60}
-    INCOMING = {"queue_name": "incoming", "arrival_time": NOW - 9999}
+    OTHER = {"queue_name": "corrupt", "arrival_time": NOW - 9999}
 
     def check(self, text, older=15, code=0):
         return mailops.check(older, postqueue(text, code, "no"),
                              lambda: self.NOW)
 
     def test_nothing_late(self):
-        result = self.check(queue(self.NEW, self.ACTIVE, self.INCOMING))
+        result = self.check(queue(self.NEW, self.ACTIVE, self.OTHER))
         self.assertEqual(result.code, mailops.OK)
         self.assertEqual(result.lines, (
             "mail queue: 2 waiting, none for 15 minutes or more",))

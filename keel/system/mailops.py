@@ -40,8 +40,9 @@ POSTQUEUE_JSON = ("postqueue", "-j")
 # changed gets the sender rewrite of now (tested on BR1, 2026-12-16)
 REQUEUE = ("postsuper", "-r", "ALL")
 FLUSH = ("postqueue", "-f")
-# a message waits in one of these; incoming is not yet in the queue
-WAITING = ("deferred", "active", "hold")
+# a message waits in any of these; one that stays long in active or
+# incoming is held by a relay that does not answer (BR1, CT 9712)
+WAITING = ("deferred", "active", "hold", "incoming", "maildrop")
 OK, FAILED, NO_RESULT = 0, 1, 2
 
 
@@ -134,9 +135,9 @@ def test(to: str, sender: str, host: str, wait: float = WAIT,
 
 
 def deferred(queue_text: str, now: float) -> list[tuple[float, str]]:
-    """(minutes waited, reason) of each message of `postqueue -j` that
-    waits: deferred, or active and held by a relay that does not answer
-    (port 465 with no TLS waits for the greeting for 5 minutes)"""
+    """(minutes waited, reason) of each message of `postqueue -j`: one
+    deferred, and one that a relay that does not answer holds in active
+    or incoming (port 465 with no TLS waits 5 minutes for the greeting)"""
     found = []
     for line in queue_text.splitlines():
         try:
