@@ -267,19 +267,19 @@ def start(systemctl: tuple[str, ...], unit: str, found, live: bool,
     if not found.is_enabled and not found.is_fixed:
         actions.append(Run((*systemctl, "enable", unit),
                            f"enable {unit}: the overlay is enabled"))
-    if live and not found.is_up:
+    if live and made and found.is_running:
+        actions.append(Run(("systemctl", "restart", *later, unit),
+                           f"restart {unit}: its configuration changed"
+                           if no_block else
+                           f"restart {unit}: its identity or its bouncer's"
+                           " mode changed"))
+    elif live and not found.is_up:
         # an activating unit is started too: the start waits for the job
         # that runs, and fails when the unit is in a restart loop, so the
         # state hooks do not run (keel#456)
         actions.append(Run(("systemctl", "start", *later, unit),
                            f"start {unit}: {why}" if why
                            else f"start {unit}"))
-    elif live and made:
-        actions.append(Run(("systemctl", "restart", *later, unit),
-                           f"restart {unit}: its configuration changed"
-                           if no_block else
-                           f"restart {unit}: its identity or its bouncer's"
-                           " mode changed"))
     return actions
 
 

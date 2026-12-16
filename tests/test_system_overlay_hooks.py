@@ -26,7 +26,7 @@ from keel.inspect.tree import File
 from keel.inspect.units import UnitState
 from keel.manifest.facts import gather
 from keel.system.actions import Note, Plan, Refuse, Run, WriteFile
-from keel.system.appliance import MANIFEST_MONIT, plan_appliance
+from keel.system.appliance import MANIFEST_MONIT, plan_appliance, start
 from keel.system.appstate import (
     ApplianceState,
     CrowdsecState,
@@ -288,6 +288,28 @@ class TestAUnitThatDoesNotStart(HookCase):
         self.assertEqual([a.argv for a in found if isinstance(a, Run)],
                          [(FRONT, "enabled")])
         self.assertEqual(found[-1].path, self.RECORD_PATH)
+
+
+class TestStart(unittest.TestCase):
+    """keel.system.appliance.start: what runs is restarted when its
+    configuration changed, activating included; what is not up is
+    started (keel#456)"""
+
+    def argvs(self, active: str, made: bool) -> list:
+        found = UnitState("anubis.service", "enabled", active)
+        return [action.argv for action in start(
+            ("systemctl",), "anubis.service", found, True, made)]
+
+    def test_each_word(self):
+        restart = [("systemctl", "restart", "anubis.service")]
+        begin = [("systemctl", "start", "anubis.service")]
+        for active, made, wanted in (
+                ("active", False, []), ("active", True, restart),
+                ("activating", True, restart),
+                ("activating", False, begin), ("failed", False, begin),
+                ("failed", True, begin), ("inactive", True, begin)):
+            with self.subTest(active=active, made=made):
+                self.assertEqual(self.argvs(active, made), wanted)
 
 
 class TestExecute(HookCase):

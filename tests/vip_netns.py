@@ -360,8 +360,10 @@ def system_users() -> None:
     for name in users.SYSTEM_USERS:
         if subprocess.run(["getent", "passwd", name],
                           capture_output=True).returncode != 0:
-            sh("adduser", "--system", "--group", "--no-create-home",
-               "--home", "/nonexistent", "--quiet", name)
+            # useradd: passwd is required, adduser only important
+            sh("useradd", "--system", "--user-group", "--no-create-home",
+               "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin",
+               name)
 
 
 def driver(play=None) -> None:
