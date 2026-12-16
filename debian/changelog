@@ -26,6 +26,14 @@ keel (0.23.176) unstable; urgency=medium
     (sasl_passwd, tls may) to keel's tables with tls encrypt, send_as =
     the login when it is an address, the password kept and sasl_passwd
     removed; the postinst runs it when sasl_passwd exists.
+  * Security review: the relay host refuses white space, a zone and the
+    characters of a table, so no value adds a line to main.cf; a domain
+    label must match as a whole (a newline at its end was accepted); an
+    IPv6 relay is [ipv6:ADDRESS]; smtp_tls_policy_maps is removed with a
+    relay; a file keel writes gets its mode before its first byte, and
+    WriteFile holds its content out of its repr; keel mail test reads
+    only the lines of the postfix uid; a broken line of postqueue -j is
+    skipped.
 
  -- Marcos Mendez <mendez.foto@gmail.com>  Wed, 16 Dec 2026 16:00:00 +0000
 

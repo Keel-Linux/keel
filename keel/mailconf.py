@@ -33,6 +33,8 @@ RELAY_SETTINGS = (
     "smtp_tls_security_level", "smtp_tls_wrappermode", "smtp_tls_CAfile",
     "sender_canonical_maps", "sender_canonical_classes",
     "smtp_header_checks", "notify_classes", "myhostname", "myorigin",
+    # a policy table could lower the TLS of the relay again
+    "smtp_tls_policy_maps",
 )
 DIRECT_LEVEL = "may"
 MAP_MODE = 0o600
@@ -65,7 +67,7 @@ def wanted(relay, doc: dict) -> dict[str, str | None]:
         values["smtp_tls_security_level"] = DIRECT_LEVEL
         return values
     port, tls = port_of(relay), tls_of(relay)
-    values["relayhost"] = f"[{relay['host']}]:{port}"
+    values["relayhost"] = relayhost(relay)
     values["smtp_tls_security_level"] = POSTFIX_LEVELS[tls]
     if port == SMTPS_PORT:
         values["smtp_tls_wrappermode"] = "yes"
@@ -87,9 +89,16 @@ def wanted(relay, doc: dict) -> dict[str, str | None]:
     return values
 
 
+def relayhost(relay: dict) -> str:
+    """[host]:port; an IPv6 address is [ipv6:ADDRESS] for Postfix"""
+    host = str(relay["host"])
+    if ":" in host:
+        host = f"ipv6:{host}"
+    return f"[{host}]:{port_of(relay)}"
+
+
 def passwd_line(relay: dict, password: str) -> str:
-    return (f"[{relay['host']}]:{port_of(relay)}"
-            f" {relay['user']}:{password}\n")
+    return f"{relayhost(relay)} {relay['user']}:{password}\n"
 
 
 def sender_table(send_as: str) -> str:
@@ -110,16 +119,17 @@ def from_table(send_as: str) -> str:
     me = posix_escape(send_as)
     addr = r'<([^<>"[:space:]]+)>[[:space:]]*$'
     return HEADER + "".join(f"{line}\n" for line in (
-        f"/^From:.*<{me}>[[:space:]]*$/ DUNNO",
+        f"/^From:[^,]*<{me}>[[:space:]]*$/ DUNNO",
         f"/^From:[[:space:]]*{me}[[:space:]]*$/ DUNNO",
         rf'/^From:[[:space:]]*"([^"\\]*)"[[:space:]]*{addr}/'
         f' REPLACE From: "${{1}} (${{2}})" <{send_as}>',
-        rf'/^From:[[:space:]]*(=\?[^<>"]*\?=)[[:space:]]*{addr}/'
+        rf'/^From:[[:space:]]*(=\?[A-Za-z0-9_.-]+\?[BbQq]\?[A-Za-z0-9!*+\/=_-]*\?=)'
+        rf'[[:space:]]*{addr}/'
         f' REPLACE From: ${{1}} "(${{2}})" <{send_as}>',
-        r'/^From:[[:space:]]*([^"<>=\\()[:space:]]([^"<>=\\()]*'
-        rf'[^"<>=\\()[:space:]])?)[[:space:]]*{addr}/'
+        r'/^From:[[:space:]]*([^"<>=\\(),@[:space:]]([^"<>=\\(),@]*'
+        rf'[^"<>=\\(),@[:space:]])?)[[:space:]]*{addr}/'
         f' REPLACE From: "${{1}} (${{3}})" <{send_as}>',
-        r'/^From:[[:space:]]*<?([^<>"()[:space:]]+)>?[[:space:]]*$/'
+        r'/^From:[[:space:]]*<?([^<>"()\\,[:space:]]+)>?[[:space:]]*$/'
         f' REPLACE From: "${{1}}" <{send_as}>',
         f"/^From:/ REPLACE From: <{send_as}>",
     ))
@@ -195,6 +205,8 @@ def relay_of_values(values: dict[str, str]) -> tuple[str, int] | None:
     if not match:
         return None
     host = match.group(1) or match.group(3)
+    if host.lower().startswith("ipv6:"):
+        host = host[5:]
     port = match.group(2) or match.group(4) or "25"
     return host, int(port)
 

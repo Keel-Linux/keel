@@ -1190,9 +1190,10 @@ def mail_test(args) -> int:
     to = args.to or str((doc.get("security") or {}).get("alerts") or "")
     if not to or to.lower() == "skip":
         to = str((doc.get("app") or {}).get("email") or "")
-    if "@" not in to:
+    from keel.spec.validate_mail import _address_errors
+    if _address_errors("to", to):
         error("no address to send to: give --to, or security.alerts or"
-              " app.email in the spec")
+              " app.email in the spec, one plain email address")
         return exits.USAGE
     result = mailops.test(to, "root", socket.getfqdn(), args.wait)
     for line in result.lines:
@@ -1232,6 +1233,8 @@ def mail_adopt(args) -> int:
         print("mail adopt: no relay of the old console screen; nothing"
               " to do")
         return exits.OK
+    print("mail adopt: tls encrypt, which does not check the certificate"
+          " of the relay; save the Mail Relay screen to choose verify")
     outcome = execute(plan, Effects(root), label="mail adopt")
     for line in outcome.lines:
         print(line)

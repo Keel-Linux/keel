@@ -42,7 +42,7 @@ def domain_error(key: str, value: Any) -> str | None:
     labels = host.split(".")
     if len(host) > MAX_DOMAIN_LENGTH:
         return f'{key}: domain "{value}" is invalid'
-    if not all(LABEL_RE.match(label) for label in labels):
+    if not all(LABEL_RE.fullmatch(label) for label in labels):
         return f'{key}: domain "{value}" is invalid'
     return None
 

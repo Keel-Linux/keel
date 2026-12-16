@@ -360,6 +360,9 @@ class Effects:
         path = self.tree.path(action.path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, action.mode)
+        # the mode before the first byte: a file that existed with a wider
+        # mode never holds the new content at it (a password table)
+        os.fchmod(fd, action.mode)
         binary = isinstance(action.content, bytes)
         with os.fdopen(fd, "wb" if binary else "w") as fob:
             fob.write(action.content)

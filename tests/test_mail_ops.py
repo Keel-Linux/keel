@@ -414,3 +414,44 @@ class TestApplyThenDiff(unittest.TestCase):
         with open(os.path.join(self.root, "etc/postfix/main.cf"), "a") as f:
             f.write("smtp_tls_security_level = may\n")
         self.assertEqual(self.mail_fields()["mail.relay.tls"], "drift")
+
+
+class TestReviewFixes(unittest.TestCase):
+    def test_a_broken_queue_line_is_skipped(self):
+        text = "\n".join(["[1]", json.dumps({"queue_name": "deferred",
+                                              "arrival_time": "x"}),
+                          json.dumps({"queue_name": "deferred",
+                                      "arrival_time": 0,
+                                      "recipients": ["x"]})])
+        self.assertEqual(mailops.deferred(text, 600.0), [(10.0, "")])
+
+    def test_the_journal_lines_come_from_postfix_only(self):
+        seen = []
+
+        def run(argv, **kwargs):
+            seen.append(argv)
+            return SimpleNamespace(stdout="", returncode=0)
+        mailops.journal_since(5, run, lambda: 107)
+        self.assertIn("_UID=107", seen[0])
+        mailops.journal_since(5, run, lambda: None)
+        self.assertFalse(any(a.startswith("_UID") for a in seen[1]))
+        self.assertIsInstance(mailops.postfix_uid(), (int, type(None)))
+
+    def test_a_to_with_a_line_break_is_refused(self):
+        args = build_parser().parse_args(
+            ["mail", "test", "--to", "a@example.org\r\nRCPT TO:<x@y.org>",
+             "--spec", "/nonexistent"])
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(commands.mail_test(args), 1)
+        self.assertIn("one plain email address", err.getvalue())
+
+    def test_adopt_sets_no_send_as_from_an_unsafe_login(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        os.makedirs(os.path.join(root, "etc/postfix"))
+        with open(os.path.join(root, "etc/postfix/main.cf"), "w") as fob:
+            fob.write("relayhost = [h.example]:587\n")
+        with open(os.path.join(root, "etc/postfix/sasl_passwd"), "w") as f:
+            f.write("[h.example]:587 a$1@example.org:pw\n")
+        relay, _ = mailops.old_relay(root)
+        self.assertNotIn("send_as", relay)

@@ -11,6 +11,7 @@ limit; monit runs it and keel notify tells every channel (section 5.5).
 """
 
 import json
+import pwd
 import re
 import smtplib
 import subprocess
@@ -20,7 +21,7 @@ from email.message import EmailMessage
 
 from keel import mailconf
 from keel.inspect.tree import Tree
-from keel.spec.fields import EMAIL_RE
+from keel.spec.validate_mail import _address_errors
 from keel.system.actions import Plan, Step
 from keel.system.mail import FIELD, converge, observe_tree
 
@@ -85,9 +86,21 @@ def status_line(queue_id: str, lines: list[str]) -> str | None:
     return found
 
 
-def journal_since(since: float, run=subprocess.run) -> list[str]:
-    done = run((*JOURNAL, "--since", f"@{int(since)}"), capture_output=True,
-               text=True, check=False)
+def postfix_uid() -> int | None:
+    try:
+        return pwd.getpwnam("postfix").pw_uid
+    except KeyError:
+        return None
+
+
+def journal_since(since: float, run=subprocess.run,
+                  uid=postfix_uid) -> list[str]:
+    """Postfix's lines only: a local user can log with the same tag, so
+    the lines must also come from the uid of postfix"""
+    found = uid()
+    match = (f"_UID={found}",) if found is not None else ()
+    done = run((*JOURNAL, *match, "--since", f"@{int(since)}"),
+               capture_output=True, text=True, check=False)
     return done.stdout.splitlines()
 
 
@@ -121,13 +134,13 @@ def deferred(queue_text: str, now: float) -> list[tuple[float, str]]:
     for line in queue_text.splitlines():
         try:
             entry = json.loads(line)
-        except ValueError:
+            if entry.get("queue_name") != "deferred":
+                continue
+            minutes = (now - float(entry.get("arrival_time", now))) / 60
+            reasons = [str(r.get("delay_reason", "")) for r in
+                       entry.get("recipients") or [] if isinstance(r, dict)]
+        except (ValueError, TypeError, AttributeError):
             continue
-        if entry.get("queue_name") != "deferred":
-            continue
-        reasons = [r.get("delay_reason", "") for r in
-                   entry.get("recipients") or []]
-        minutes = (now - float(entry.get("arrival_time", now))) / 60
         found.append((minutes, next((r for r in reasons if r), "")))
     return found
 
@@ -171,7 +184,7 @@ def old_relay(root: str) -> tuple[dict, str] | None:
     user, password = login
     relay = {"host": host, "port": port, "user": user, "password": {},
              "tls": "encrypt"}
-    if EMAIL_RE.fullmatch(user):
+    if not _address_errors("send_as", user):
         relay["send_as"] = user
     return relay, password
 

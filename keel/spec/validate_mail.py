@@ -95,7 +95,10 @@ def _relay_errors(relay: dict, check_secret_files: bool) -> list[str]:
 def _host_errors(host: Any, tls: str) -> list[str]:
     if host is None:
         return ["mail.relay.host: required"]
-    text = str(host).strip()
+    text = str(host)
+    if text != text.strip() or UNSAFE & set(text) or "%" in text:
+        return ["mail.relay.host: must be a name or an IP address, with no"
+                " white space, zone or special character"]
     address = is_ipv4(text) or is_ipv6(text)
     if not address:
         problem = domain_error("mail.relay.host", host)

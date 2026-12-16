@@ -10,6 +10,7 @@ import os
 import re
 import tempfile
 import unittest
+import unittest.mock
 
 from helpers import spec  # noqa: F401
 
@@ -526,3 +527,61 @@ class TestInspect(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSecurityReview(unittest.TestCase):
+    """What the security review of 2026-12-16 found, now refused"""
+
+    def test_a_host_cannot_add_lines_to_main_cf(self):
+        for host in ("fe80::1%x\nalways_bcc = spy@evil.example\nz",
+                     "smtp\n.example.com", " smtp.example.org",
+                     "fe80::1%eth0", "a$b.example.org"):
+            found = validate_mail({"relay": {"host": host,
+                                             "tls": "encrypt"}}, False)
+            self.assertTrue(found, repr(host))
+
+    def test_an_ipv6_relay_is_bracketed_for_postfix(self):
+        relay = {**RELAY, "host": "2001:db8::25", "tls": "encrypt"}
+        self.assertEqual(mailconf.wanted(relay, {})["relayhost"],
+                         "[ipv6:2001:db8::25]:587")
+        self.assertTrue(mailconf.passwd_line(relay, "p").startswith(
+            "[ipv6:2001:db8::25]:587 "))
+        self.assertEqual(mailconf.relay_of_values(
+            {"relayhost": "[ipv6:2001:db8::25]:587"}), ("2001:db8::25", 587))
+
+    def test_a_policy_table_is_removed_with_a_relay(self):
+        self.assertIsNone(mailconf.wanted(RELAY, {})["smtp_tls_policy_maps"])
+
+    def test_from_cannot_hide_behind_send_as_or_break_quotes(self):
+        table = mailconf.from_table("me@example.org")
+        self.assertEqual(
+            rewrite(table, "From: ceo@bank.example, <me@example.org>"),
+            "From: <me@example.org>")
+        self.assertEqual(rewrite(table, "From: a\\"), "From: <me@example.org>")
+        self.assertEqual(
+            rewrite(table, "From: =?UTF-8?B?a,b:c?= <x@d.example>"),
+            "From: <me@example.org>")
+
+    def test_the_table_content_is_never_in_a_repr(self):
+        self.assertNotIn("s3cret", repr(WriteFile("p", "s3cret", 0o600, None,
+                                                  "x")))
+
+    def test_an_existing_wider_file_gets_the_mode_first(self):
+        from keel.system.effects import Effects
+        root = tempfile.mkdtemp()
+        path = os.path.join(root, "t")
+        with open(path, "w") as fob:
+            fob.write("old")
+        os.chmod(path, 0o644)
+        seen = []
+        real = os.fchmod
+
+        def spy(fd, mode):
+            seen.append(os.fstat(fd).st_size)
+            real(fd, mode)
+        with unittest.mock.patch("os.fchmod", side_effect=spy):
+            Effects(root).write(WriteFile("t", "new", 0o600, None, "w"))
+        self.assertEqual(seen, [0])
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        import shutil
+        shutil.rmtree(root)
