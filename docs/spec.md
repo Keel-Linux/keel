@@ -1120,8 +1120,12 @@ not drift. `keel spec complete` writes `appliance.name` and each overlay
 of the chain the spec leaves out, at the state the machine has now (from
 systemd, as `inspect` reads it; an overlay that runs no unit and was
 never applied takes the manifest's default for the mode, which is what
-the image installed), so the next apply changes no overlay. It keeps the
-text and comments of the file, adds the sections at its end, keeps the
+the image installed), so the next apply changes no overlay. An overlay
+whose units disagree (one enabled and one not) is not guessed: the
+command names it, writes nothing, and the person declares it. It keeps the
+text and comments of the file, adds the sections at its end (or writes
+the whole file again when an appended section would not read back as
+the same document), keeps the
 file as it was beside it (`instance.yaml.before-complete`, mode 0600),
 and writes no `firewall` section. `--dry-run` prints the lines and writes
 nothing. It needs `installation.mode`, which keel cannot read from the

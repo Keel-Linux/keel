@@ -53,21 +53,24 @@ or writes a file. Commands are run with argv lists, never through a shell.
 Every decision is unit tested against fixture trees under `--root`,
 exactly as `inspect` is.
 
-### After the first boot: no conf and no secret file
+### After the first boot: no conf and no conf secret
 
 Only the first boot reads the conf: inithooks' last hook empties it and
 writes `RUN_FIRSTBOOT=false` in `/etc/default/inithooks`. A preseed can
 give the first boot secret files (`secrets.root_password.file`) that are
 gone afterwards. So once that file says `RUN_FIRSTBOOT=false`, `apply
 --system` runs phase 2 alone, as `--system-only` does, and says so on its
-first line; it reads no secret file and writes no conf. A populated conf
-is kept, so no secret file is read for it either. Before, the second
+first line; it reads no file of `secrets` and writes no conf. A
+populated conf is kept, so no file of `secrets` is read for it either.
+Phase 2 still reads the secret files of `database`, `hub`, `network` and
+`monitor`, so the dry run and the apply check them before any change.
+Before, the second
 `apply --system` of a person on such a node refused with `secret file not
 found`, while the dry run had passed (handbook decision 0106).
 
 ```
 $ keel spec apply --system
-apply --system: the first boot is over (RUN_FIRSTBOOT=false in /etc/default/inithooks): /etc/inithooks.conf is not written and no secret file is read, since only the first boot reads them
+apply --system: the first boot is over (RUN_FIRSTBOOT=false in /etc/default/inithooks): /etc/inithooks.conf is not written and no secret of `secrets` is read, since only the first boot reads them
 ```
 
 ### Before any change: the public ports the firewall closes

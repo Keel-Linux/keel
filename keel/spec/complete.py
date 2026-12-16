@@ -14,6 +14,11 @@ complete` writes what the spec lacks, at the state the machine has now:
   says (an overlay that runs no unit, never applied), the manifest's
   default for the spec's mode, which is what the image installed.
 
+An overlay whose units disagree (one enabled and one not, or a unit
+failed at that moment) is not guessed: the default could turn off an
+overlay the node has on. complete names it as unsettled, and the
+command writes nothing until the person declares it.
+
 So the next apply changes no overlay. Nothing else is written: no
 firewall section, since `firewall.state` is the person's choice
 (decision 0097), and the dry run says what the apply closes.
@@ -31,11 +36,13 @@ NO_MODE = ("installation.mode: not declared: the mode is chosen once, at"
 @dataclass(frozen=True)
 class Completion:
     """What complete adds: `appliance` the name when the spec has none,
-    `overlays` the missing ones in chain order, `said` one line each"""
+    `overlays` the missing ones in chain order, `said` one line each;
+    `unsettled` the missing ones the machine gives no clear state for"""
 
     appliance: str | None = None
     overlays: dict = field(default_factory=dict)
     said: tuple[str, ...] = ()
+    unsettled: tuple[str, ...] = ()
 
     @property
     def empty(self) -> bool:
@@ -56,10 +63,13 @@ def declared_name(doc: dict) -> str | None:
 
 
 def complete(doc: dict, name: str, chain: tuple[str, ...], observed: dict,
-             why: dict, defaults: dict) -> Completion:
+             why: dict, defaults: dict,
+             probed: frozenset = frozenset()) -> Completion:
     """The completion of DOC for appliance NAME; `chain` its overlays in
     order, `observed` and `why` what inspect read of each, `defaults`
-    each overlay's state per mode"""
+    each overlay's state per mode, `probed` the overlays the machine
+    shows a state for (units, an interface): one of them with no
+    observed state is unsettled, never given the default"""
     mode = mode_of(doc)
     added_name = None if declared_name(doc) else name
     said = [f"appliance.name: {name} (the installed appliance)"] \
@@ -67,6 +77,7 @@ def complete(doc: dict, name: str, chain: tuple[str, ...], observed: dict,
     declared = doc.get("overlays")
     declared = declared if isinstance(declared, dict) else {}
     overlays = {}
+    unsettled = []
     for overlay in chain:
         if overlay in declared:
             continue
@@ -74,6 +85,11 @@ def complete(doc: dict, name: str, chain: tuple[str, ...], observed: dict,
         if state in OVERLAY_STATES:
             overlays[overlay] = state
             said.append(f"overlays.{overlay}: {state} ({why.get(overlay)})")
+            continue
+        if overlay in probed:
+            unsettled.append(overlay)
+            said.append(f"overlays.{overlay}: not clear ({why.get(overlay)});"
+                        " declare it as enabled or disabled")
             continue
         default = defaults.get(overlay, {}).get(mode)
         if default not in OVERLAY_STATES:
@@ -83,7 +99,7 @@ def complete(doc: dict, name: str, chain: tuple[str, ...], observed: dict,
         said.append(f"overlays.{overlay}: {default} (the manifest's default"
                     f" in {mode}: nothing on the machine says, so it is"
                     " what the image installed)")
-    return Completion(added_name, overlays, tuple(said))
+    return Completion(added_name, overlays, tuple(said), tuple(unsettled))
 
 
 def appended_text(doc: dict, completion: Completion) -> str | None:

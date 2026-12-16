@@ -63,6 +63,22 @@ class TestForewarn(SshCase):
         self.assertEqual(len(said), 1)
         self.assertNotIn("tcp 22 on IPv4", said[0])
 
+    def test_unread_sockets_are_said_as_every_undeclared_port(self):
+        found = self.actions(spec=fwdoc(enabled=None, state="enforce"),
+                             state=self.state(listeners=None,
+                                              listeners_source="ss failed"))
+        said = warned(found)
+        self.assertEqual(len(said), 1)
+        self.assertIn("could not be read: ss failed", said[0])
+
+    def test_under_a_root_unread_sockets_are_not_said(self):
+        found = self.actions(spec=fwdoc(enabled=None, state="enforce"),
+                             live=False, state=self.state(
+                                 listeners=None,
+                                 listeners_source="not the live system"))
+        self.assertFalse(any("could not be read" in line
+                             for line in warned(found)))
+
     def test_forewarned_gathers_them_from_the_plan(self):
         plan = Plan((Step("x", (Note("a"),)),
                      Step(FIELD, (Note("b"), Forewarn("c")))))

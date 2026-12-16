@@ -213,6 +213,19 @@ class TestApplySystem(ApplySystemTestCase):
         self.assertEqual(code, exits.OK)
         self.assertIn(f"applied to {self.conf}", out)
 
+    def test_after_the_first_boot_a_system_secret_file_is_still_checked(self):
+        # only the conf phase is skipped: a secret file outside `secrets`
+        # (hub, database, network, monitor) is refused before any change,
+        # by the dry run and by the apply alike
+        self.first_boot_over()
+        self.write_spec(SPEC + "hub:\n  api_key:\n"
+                        f"    file: {join(self.tmpdir, 'absent')}\n")
+        for extra in (("--dry-run",), ()):
+            code, _, err = self.apply(*extra)
+            self.assertEqual(code, exits.SPEC_INVALID, extra)
+            self.assertIn("hub.api_key", err)
+            self.assertIn("secret file not found", err)
+
     def test_a_populated_conf_needs_no_secret_file(self):
         with open(self.conf, "w") as fob:
             fob.write("export ROOT_PASS=preseeded\n")

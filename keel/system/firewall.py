@@ -506,7 +506,7 @@ def on(doc: dict, resolved: Resolved, state: FirewallState, live: bool,
     actions: list[Action] = [Note(note) for note in
                              said + list(ruleset.notes)]
     first = first_closes(state, ruleset, closes, ports=", ".join(
-        str(port) for port in state.ssh_ports))
+        str(port) for port in state.ssh_ports), live=live)
     actions += [Forewarn(FOREWARN.format(closed="; ".join(first)))] \
         if first else []
     return tuple(actions + load(ruleset, state, live, overlay_of(doc),
@@ -523,13 +523,17 @@ FOREWARN = (
 SSH_IPV4 = ("tcp {ports} on IPv4 (sshd; SSH stays open on IPv6 and on the"
             " access network)")
 CLOSES = "closes "
+UNSEEN = ("every public port that the manifests do not declare (the"
+          " listening sockets could not be read: {why})")
 
 
 def first_closes(state: FirewallState, ruleset, closes: list[str],
-                 ports: str) -> list[str]:
+                 ports: str, live: bool = True) -> list[str]:
     """What this apply closes that was open: the sockets enforce closes
     on a node that was not in enforce, and IPv4 SSH where the file kept
-    it (handbook decision 0106)"""
+    it (handbook decision 0106). On the live system, sockets that ss
+    could not list are said as every undeclared port; under a root no
+    socket runs, so nothing is closed that a person uses."""
     found: list[str] = []
     if ruleset.state != ENFORCE:
         return found
@@ -538,6 +542,9 @@ def first_closes(state: FirewallState, ruleset, closes: list[str],
                   for line in closes if line.startswith(CLOSES)]
         found += [line.split(": listens")[0] for line in closes
                   if line.endswith("closed by the firewall")]
+        if live and state.listeners is None:
+            found.append(UNSEEN.format(why=state.listeners_source
+                                       or "unknown"))
     if ruleset.ssh_ipv6_only and not file_ssh_ipv6_only(state.file.text):
         found.insert(0, SSH_IPV4.format(ports=ports))
     return found

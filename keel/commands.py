@@ -39,6 +39,7 @@ def error(message: str) -> None:
 def read_spec(
     path: str, check_secret_files: bool = True,
     root: str = ROOT_DEFAULT, check_pair: bool = False,
+    check_conf_secrets: bool | None = None,
 ) -> tuple[dict | None, int]:
     """Load and validate a spec file
 
@@ -47,7 +48,8 @@ def read_spec(
     file, so the caller checks the code first. `check_secret_files` is
     passed to spec.validate(): a command that never reads a secret value
     passes False, so the spec is usable on a machine that does not hold
-    the secret files.
+    the secret files. `check_conf_secrets`, when given, decides it for
+    the `secrets` section alone (spec.validate).
 
     A spec that names an appliance is held against the manifests
     installed under `root` (decision 0041, rules 25 to 27), the root the
@@ -84,7 +86,8 @@ def read_spec(
 
     facts = manifest_facts(doc, root)
     errors = spec.validate(doc, check_secret_files=check_secret_files,
-                           facts=facts, paired_vips=paired_vips(root))
+                           facts=facts, paired_vips=paired_vips(root),
+                           check_conf_secrets=check_conf_secrets)
     if check_pair:
         errors = errors + pair_problems(doc, recorded_vips(root))
     if errors:
@@ -153,7 +156,11 @@ def spec_complete(args) -> int:
     """Write the appliance and the overlays the spec leaves out, at the
     state the machine has now (keel.spec.complete); --dry-run prints
     them and writes nothing"""
-    from keel.inspect.overlays import overlay_states, probe_appliance_sections
+    from keel.inspect.overlays import (
+        LIVE_ROOT, WIREGUARD, overlay_states, probe_appliance_sections,
+        wireguard_state)
+    from keel.manifest.resolve import overlay_units
+    from keel.network import live as live_link
     from keel.inspect.tree import Tree
     import yaml
 
@@ -190,9 +197,23 @@ def spec_complete(args) -> int:
     observed, findings = overlay_states(tree, facts.resolved, {}, path)
     why = {f.field.split(".", 1)[1]: f.source for f in findings
            if f.field.startswith("overlays.")}
-    found = completion.complete(
-        doc, name, tuple(state.name for state in facts.resolved.overlays),
-        observed, why, facts.defaults)
+    chain = tuple(state.name for state in facts.resolved.overlays)
+    # an overlay with units, or the mesh with an interface or a unit to
+    # read: the machine says its state, so no clear state is a conflict
+    probed = frozenset(overlay for overlay in chain
+                       if overlay_units(facts.resolved, overlay)
+                       or (overlay == WIREGUARD and wireguard_state(
+                           tree, tree.root == LIVE_ROOT,
+                           live_link.link_up) is not None))
+    found = completion.complete(doc, name, chain, observed, why,
+                                facts.defaults, probed)
+    if found.unsettled:
+        for line in found.said:
+            print(f"{path}: {line}")
+        error(f"{path}: not written: {', '.join(found.unsettled)}: the"
+              " machine gives no clear state; declare each in overlays,"
+              " then run keel spec complete again")
+        return exits.SPEC_INVALID
     if found.empty:
         print(f"{path}: nothing to complete: it names the appliance and"
               " every overlay of its chain")
@@ -203,10 +224,14 @@ def spec_complete(args) -> int:
         print("dry run: nothing written")
         return exits.OK
     added = completion.appended_text(doc, found)
+    want = completion.completed(doc, found)
     new = (text + ("" if text.endswith("\n") else "\n") + added
-           if added is not None else yaml.safe_dump(
-               completion.completed(doc, found), sort_keys=False,
-               default_flow_style=False))
+           if added is not None else None)
+    if new is None or not reads_as(new, want):
+        # a file that ends a document (...), holds several or is in flow
+        # style does not take an appended section: write it all again
+        new = yaml.safe_dump(want, sort_keys=False,
+                             default_flow_style=False)
     try:
         write_private(path + COMPLETE_COPY, text)
         write_private(path, new)
@@ -219,15 +244,38 @@ def spec_complete(args) -> int:
     return exits.OK
 
 
+def reads_as(text: str, want: dict) -> bool:
+    """Whether TEXT is one YAML document equal to WANT"""
+    import yaml
+    try:
+        return yaml.safe_load(text) == want
+    except yaml.YAMLError:
+        return False
+
+
 def write_private(path: str, text: str) -> None:
-    """Replace PATH with TEXT, mode 0600, through a file beside it"""
-    temporary = f"{path}.tmp"
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-                         0o600)
-    with os.fdopen(descriptor, "w") as fob:
-        fob.write(text)
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, path)
+    """Replace PATH with TEXT, mode 0600, through a new file beside it
+    (mkstemp: no link is followed), synced before and after the rename;
+    a failed write leaves PATH as it was and no file beside it"""
+    import tempfile
+    folder = os.path.dirname(os.path.abspath(path))
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=f".{os.path.basename(path)}.", dir=folder)
+    try:
+        with os.fdopen(descriptor, "w") as fob:
+            fob.write(text)
+            fob.flush()
+            os.fsync(fob.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+    directory = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def spec_render(args) -> int:
@@ -260,8 +308,10 @@ def spec_apply(args) -> int:
     Once the first boot is over (first_boot_over), --system does the
     same: the conf is read by the first boot only, and the secret files
     a preseed gave it can be gone. A populated conf is kept, so no
-    secret file is read either. --dry-run checks the secret files that
-    the same run without it reads, and no other.
+    `secrets.*` file is read either. The system phase still reads the
+    files of database, hub, network and monitor, so these are checked.
+    --dry-run checks the secret files that the same run without it
+    reads, and no other.
 
     A caller that builds the Namespace by hand, as confconsole does, gets
     the conf only.
@@ -275,8 +325,9 @@ def spec_apply(args) -> int:
     after_boot = with_system and not system_only and first_boot_over(root)
     reads_secrets = not (system_only or after_boot
                          or spec.conf_is_populated(args.conf))
-    doc, code = read_spec(args.spec, reads_secrets, root,
-                          check_pair=with_system)
+    doc, code = read_spec(args.spec, not system_only, root,
+                          check_pair=with_system,
+                          check_conf_secrets=reads_secrets)
     if doc is None:
         return code
 
@@ -313,8 +364,8 @@ def spec_apply(args) -> int:
 
 FIRST_BOOT_OVER = (
     "{label}: the first boot is over (RUN_FIRSTBOOT=false in"
-    " /etc/default/inithooks): {conf} is not written and no secret file is"
-    " read, since only the first boot reads them"
+    " /etc/default/inithooks): {conf} is not written and no secret of"
+    " `secrets` is read, since only the first boot reads them"
 )
 
 

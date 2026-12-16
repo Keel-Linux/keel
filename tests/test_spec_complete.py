@@ -115,6 +115,61 @@ class TestComplete(CompleteCase):
         self.assertFalse(os.path.exists(self.spec + ".before-complete"))
 
 
+class TestUnsettled(CompleteCase):
+    def test_units_that_disagree_are_not_given_the_default(self):
+        # crowdsec on, its bouncer off (or failed at that moment): the
+        # default of simple would turn off an overlay the node has on
+        self.enable("crowdsec.service")
+        code, out, err = self.complete()
+        self.assertEqual(code, exits.SPEC_INVALID)
+        self.assertIn("overlays.crowdsec: not clear (", out)
+        self.assertIn("not written: crowdsec", err)
+        self.assertEqual(self.read(), SPEC)
+        self.assertFalse(os.path.exists(self.spec + ".before-complete"))
+
+    def test_declaring_it_settles_it(self):
+        self.enable("crowdsec.service")
+        self.write(SPEC + "overlays:\n  crowdsec: enabled\n")
+        code, _, _ = self.complete()
+        self.assertEqual(code, exits.OK)
+        self.assertEqual(yaml.safe_load(self.read())["overlays"]["crowdsec"],
+                         "enabled")
+
+
+class TestWrite(CompleteCase):
+    def test_a_file_that_ends_its_document_is_written_again(self):
+        self.write(SPEC + "...\n")
+        code, _, _ = self.complete()
+        self.assertEqual(code, exits.OK)
+        doc = yaml.safe_load(self.read())
+        self.assertEqual(doc["appliance"], {"name": "web"})
+        self.assertEqual(doc["installation"], {"mode": "simple"})
+
+    def test_a_link_beside_the_spec_is_not_followed(self):
+        target = os.path.join(self.tmpdir, "target")
+        with open(target, "w") as fob:
+            fob.write("kept\n")
+        os.symlink(target, self.spec + ".tmp")
+        os.symlink(target, self.spec + ".before-complete.tmp")
+        code, _, _ = self.complete()
+        self.assertEqual(code, exits.OK)
+        with open(target) as fob:
+            self.assertEqual(fob.read(), "kept\n")
+        self.assertEqual(sorted(name for name in os.listdir(self.tmpdir)
+                                if name.startswith(".instance")), [])
+
+    def test_a_failed_write_leaves_no_file_beside_it(self):
+        from unittest import mock
+
+        from keel import commands
+        with mock.patch("os.replace", side_effect=OSError(28, "No space")):
+            with self.assertRaises(OSError):
+                commands.write_private(self.spec, "x: 1\n")
+        self.assertEqual(self.read(), SPEC)
+        self.assertEqual([name for name in os.listdir(self.tmpdir)
+                          if name.startswith(".instance")], [])
+
+
 class TestRefused(CompleteCase):
     def test_no_mode_is_refused(self):
         self.write("version: 1\n")
