@@ -82,6 +82,7 @@ class Server:
 
     def __init__(self, root: str):
         self.root = root
+        self.info = f"bin.000001\t83339\t{POSITION}\n"
         self.datadir = os.path.join(root, dbcopy.DATADIR)
         self.ran: list[tuple] = []
         self.texts: list[str] = []
@@ -117,7 +118,7 @@ class Server:
         elif argv[:1] == ("sh",):
             fresh = argv[-1]
             for name, text in (
-                    (dbcopyseed.INFO, f"bin.000001\t83339\t{POSITION}\n"),
+                    (dbcopyseed.INFO, self.info),
                     ("ibdata1", "x"), ("copied", "x"),
                     ("master.info", "old"), ("relay-log.info", "old"),
                     ("multi-master.info", "old")):
@@ -185,6 +186,18 @@ class TestTheCopyIsPutInPlace(Seed):
         self.assertLess(text.index("RESET MASTER"),
                         text.index("CHANGE MASTER"))
         self.assertTrue(text.startswith(dbaccounts.NO_LOG))
+
+    def test_a_new_pair_s_holder_that_logged_nothing_is_copied_too(self):
+        # keel#452: the holder's copy names an empty GTID position; the
+        # replica replicates from the start of the holder's binary log
+        self.server.info = "mariadb-bin.000001\t330\n"
+        positions = []
+        self.assertIsNone(self.seed(
+            history=lambda position: positions.append(position)
+            or ("RESET MASTER;\n", "")))
+        self.assertEqual(positions, [""])
+        self.assertIn("copied", self.datadir())
+        self.assertIn("SET GLOBAL gtid_slave_pos = ''", self.server.texts[-1])
 
     def test_this_server_keeps_its_own_accounts(self):
         self.seed()
@@ -493,13 +506,20 @@ class TestThePosition(unittest.TestCase):
         self.assertEqual(dbcopyseed.position_of(self.fresh),
                          "0-2-211,1-3-4")
 
-    def test_no_file_no_gtid_or_a_bad_one(self):
+    def test_no_file_no_offset_or_a_bad_gtid(self):
         with self.assertRaises(dbcopyseed.Fallback):
             dbcopyseed.position_of(self.fresh)
-        for text in ("bin.000001\t4\n", "bin.000001\t4\tx-y\n"):
+        for text in ("", "bin.000001\n", "bin.000001\t4\tx-y\n"):
             self.write(text)
             with self.assertRaises(dbcopyseed.Fallback):
                 dbcopyseed.position_of(self.fresh)
+
+    def test_a_holder_that_logged_nothing_yet_names_an_empty_position(self):
+        # keel#452: a new pair's holder has started its binary log and
+        # logged no transaction, so mariadb-backup writes the file and
+        # the offset only; every event of that log comes after the copy
+        self.write("mariadb-bin.000001\t330\n")
+        self.assertEqual(dbcopyseed.position_of(self.fresh), "")
 
 
 class TestTheSeedChoosesItsPath(unittest.TestCase):
