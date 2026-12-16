@@ -571,6 +571,11 @@ def wait_for_hardening(roots: list[str]) -> dict:
         # the controller itself, once systemd's executor exec'd it: before,
         # the MainPID is systemd's, with systemd's capabilities
         wait_until(lambda: b"control" in cmdline(main_pid(control)), 60)
+        # and once the controller set no new privileges on itself
+        # (keel.mesh.bridge.confine, keel#455): exec'd, it still loads
+        # Python first. A controller that never sets it fails the test
+        wait_until(lambda: status_of(main_pid(control)).get(
+            "NoNewPrivs") == "1", 30)
         helper = f"keel-vip-test-{NAMES[index]}"
         found[NAMES[index]] = {
             "helper": status_of(main_pid(helper)),
