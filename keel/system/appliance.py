@@ -267,7 +267,10 @@ def start(systemctl: tuple[str, ...], unit: str, found, live: bool,
     if not found.is_enabled and not found.is_fixed:
         actions.append(Run((*systemctl, "enable", unit),
                            f"enable {unit}: the overlay is enabled"))
-    if live and not found.is_running:
+    if live and not found.is_up:
+        # an activating unit is started too: the start waits for the job
+        # that runs, and fails when the unit is in a restart loop, so the
+        # state hooks do not run (keel#456)
         actions.append(Run(("systemctl", "start", *later, unit),
                            f"start {unit}: {why}" if why
                            else f"start {unit}"))

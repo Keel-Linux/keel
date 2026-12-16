@@ -1,3 +1,27 @@
+keel (0.23.177) unstable; urgency=medium
+
+  * keel#455: no unit of keel uses DynamicUser. On an Incus host with
+    Debian 12 (kernel 6.1) and AppArmor, systemd cannot lock the socket
+    pair that holds a dynamic UID, and each such unit failed with
+    217/USER. The postinst makes four system users (Depends: adduser):
+    _keel-relay for the database relays of network.access, _keel-invite
+    for the listeners of an invite, _keel-members for the members'
+    listener and _keel-vip for the VIP's controller. The units name them
+    with User=, keep every other sandbox line, and add RemoveIPC=yes (and
+    RestrictSUIDSGID=yes on the relay), which DynamicUser implied. The
+    next apply writes a relay .service again and restarts its proxy if
+    it runs; a transient unit takes the user at its next start.
+  * keel#456: keel diff said "overlays.anubis: same (enabled)" and "no
+    drift" while anubis@keel.service was in a restart loop and keel-web's
+    state hook had never run. A unit now runs only when systemd says
+    active (activating is also a unit between two starts of a restart
+    loop), for diff, inspect and the start of apply. The new line
+    overlays.<name>.hooks compares the record of the state hooks with
+    what apply records now: no record, another state or another digest
+    is drift, and the line says that keel spec apply --system runs them.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 16:00:00 +0000
+
 keel (0.23.173) unstable; urgency=medium
 
   * keel#444: before a planned release of the VIP, the old MariaDB primary

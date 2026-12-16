@@ -26,6 +26,10 @@ FIXED = ("static", "generated", "indirect", "transient")
 MASKED = ("masked", "masked-runtime")
 # systemctl is-active: the words of a unit that runs or is starting
 RUNNING = ("active", "activating", "reloading", "refreshing")
+# the words of a unit that runs: not `activating`, which is also what a
+# unit says between two starts of a restart loop (Restart= after a
+# failure, keel#456); reloading and refreshing are a running unit's
+UP = ("active", "reloading", "refreshing")
 UNKNOWN = "unknown"
 
 
@@ -50,7 +54,13 @@ class UnitState:
 
     @property
     def is_running(self) -> bool:
+        """Runs or is starting: what a stop must stop"""
         return self.active in RUNNING
+
+    @property
+    def is_up(self) -> bool:
+        """Runs: what a start need not start (keel#456)"""
+        return self.active in UP
 
     def describe(self) -> str:
         if self.active is None:
@@ -163,13 +173,14 @@ def overlay_state(units: list[UnitState]) -> tuple[str | None, str]:
     """`enabled`, `disabled`, or None and what each unit says
 
     Enabled is every unit enabled, or static as apply leaves it, and,
-    where it can be asked, running; disabled is none enabled and none
-    running. Anything between is not a
-    state of the manifest, and the units are named so the reader sees
-    which one is off.
+    where it can be asked, up (active: a unit that is activating may be
+    in a restart loop, keel#456); disabled is none enabled and none
+    running or starting. Anything between is not a state of the
+    manifest, and the units are named so the reader sees which one is
+    off.
     """
     if all((unit.is_enabled or unit.is_fixed)
-           and unit.active in (None, *RUNNING) for unit in units):
+           and (unit.active is None or unit.is_up) for unit in units):
         return "enabled", ""
     if all(not unit.is_enabled and not unit.is_running for unit in units):
         return "disabled", ""

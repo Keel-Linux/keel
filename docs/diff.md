@@ -224,7 +224,8 @@ listed after every other section:
 
 | Line | Declared | Observed |
 | --- | --- | --- |
-| `overlays.<name>` | `enabled` or `disabled` | from systemd (`is-enabled`, `is-active`; under `--root`, the `.wants` links): `enabled` when every unit of the overlay is enabled and runs, `disabled` when none is enabled and none runs, and otherwise each unit's state, which is drift |
+| `overlays.<name>` | `enabled` or `disabled` | from systemd (`is-enabled`, `is-active`; under `--root`, the `.wants` links): `enabled` when every unit of the overlay is enabled and runs, `disabled` when none is enabled and none runs or starts, and otherwise each unit's state, which is drift. A unit runs when `is-active` says `active` (or `reloading`, `refreshing`): `activating` is not running, since a unit in a restart loop (`Restart=` after a failure) says it between two starts (keel#456), and neither is `failed` |
+| `overlays.<name>.hooks` | the overlay's state, with its state hooks run | on the live system, for an overlay with state hooks (docs/apply.md, "State hooks"): the record apply writes in `/var/lib/keel/overlays/<name>` after every hook passed. `same` when it says the declared state and the digest of the hooks as they are now, which is when apply runs nothing; otherwise drift, with why: no record (the hooks never passed: a unit of the overlay that did not start skips them), another state recorded, or the hooks changed since they last ran. The line names the hooks and says that `keel spec apply --system` runs them. A package upgrade that changes a hook makes the digest stale until the next apply: that is true drift, since the new hook has not run. A hook that is not safe to run as root is drift too, and apply refuses its step. Not compared under `--root`, where apply runs no hook |
 | `derived.monit` | the Monit file apply renders from the manifests and the spec | `/etc/keel/monit/keel-manifest.conf`, compared whole: absent, or a file that differs (a hand edit, or an overlay turned on or off behind the spec), is drift |
 | `derived.monit.included` | `monitor.enabled` | whether `/etc/monit/conf.d/keel-manifest.conf` is keel's link to that file |
 | `derived.firewall` | the ruleset that an apply a person runs (`keel spec apply --system`) writes, in the state it writes: diff asks apply's own decision (`keel.system.firewall.foretell`, keel#318), rule B included, and keeps what keel's file says of SSH on IPv4 (decision 0098, answer 6: the close of IPv4 22 is the act of a person, not a field of the spec, keel#328); with `state: off`, nothing | `/etc/keel/firewall/keel-manifest.nft`, compared whole: a node where no apply ran since keel 0.23.99 is drift; with `off`, keel's file still there is drift. Unknown when the ports sshd listens on cannot be determined, and on the live system when rule B must look at the sockets and diff does not run as root (ss shows the process of each socket to root only) |
@@ -242,11 +243,14 @@ listed after every other section:
 Not compared: `installation`, chosen once and recorded nowhere on the
 machine; an overlay that runs no unit (the installer, WireGuard, and
 Coraza, whose state hook apply runs, docs/apply.md), which has nothing
-in systemd to say whether it is on; and the include while
+in systemd to say whether it is on (Coraza's hooks still get their
+`overlays.coraza.hooks` line); and the include while
 the spec has no `monitor` section, which apply leaves as it is.
 
 ```
 overlays.crowdsec: drift (declared enabled, observed crowdsec.service enabled and active, crowdsec-firewall-bouncer.service disabled and inactive)
+overlays.anubis: drift (declared enabled, observed anubis@keel.service enabled and activating)
+overlays.anubis.hooks: drift (declared enabled, observed no record at /var/lib/keel/overlays/anubis: the hooks never passed; keel spec apply --system runs the hooks: /usr/lib/keel/overlays/anubis/state.d/50keel-web)
 derived.monit: drift (declared the file apply renders from the manifests, observed a file that differs from it)
 ```
 

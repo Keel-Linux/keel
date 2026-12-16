@@ -226,6 +226,70 @@ class FailingRuns(Effects):
         return super().apply(action)
 
 
+class StartFails(Effects):
+    """systemctl start of anubis.service fails, as it did for
+    anubis@keel.service on an Incus host (keel#455); every other Run
+    passes and is kept"""
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.runs = []
+
+    def apply(self, action):
+        if isinstance(action, Run):
+            self.runs.append(action.argv)
+            if action.argv == ("systemctl", "start", "anubis.service"):
+                return ("systemctl exited 1: Job for anubis.service failed"
+                        " because the control process exited with error"
+                        " code")
+            return None
+        return super().apply(action)
+
+
+class TestAUnitThatDoesNotStart(HookCase):
+    """keel#456: apply said `start anubis@keel.service: failed`, did not
+    run the state hook or write the record, and exited 16; the next
+    apply ran the hook again"""
+
+    RECORD_PATH = RECORD.format(name="anubis")
+
+    def apply_once(self, active: str) -> tuple:
+        state = self.state(units={**units(), "anubis.service": UnitState(
+            "anubis.service", "enabled", active)})
+        effects = StartFails(self.tmpdir)
+        outcome = execute(self.plan(ADVANCED, state), effects)
+        lines = [line for line in outcome.lines
+                 if line.startswith("overlays.anubis")]
+        return outcome, effects.runs, lines
+
+    def test_a_failed_start_runs_no_hook_and_records_nothing(self):
+        for active in ("failed", "activating", "inactive"):
+            with self.subTest(active=active):
+                outcome, runs, lines = self.apply_once(active)
+                self.assertIn(("systemctl", "start", "anubis.service"), runs)
+                self.assertNotIn((FRONT, "enabled"), runs)
+                self.assertIn("overlays.anubis: start anubis.service"
+                              " (systemctl start anubis.service): failed:"
+                              " systemctl exited 1", lines[0])
+                self.assertTrue(any(line.startswith(
+                    f"overlays.anubis: skipped: run {FRONT}")
+                    for line in lines), lines)
+                self.assertGreaterEqual(outcome.failed, 1)
+                self.assertFalse(os.path.exists(
+                    join(self.tmpdir, self.RECORD_PATH)))
+
+    def test_the_next_apply_runs_the_hook_again(self):
+        self.apply_once("failed")
+        # nothing recorded: observe gives no record, and the plan runs
+        # the start and the hook again
+        state = self.state(units={**units(), "anubis.service": UnitState(
+            "anubis.service", "enabled", "active")})
+        found = self.steps(ADVANCED, state)["overlays.anubis"]
+        self.assertEqual([a.argv for a in found if isinstance(a, Run)],
+                         [(FRONT, "enabled")])
+        self.assertEqual(found[-1].path, self.RECORD_PATH)
+
+
 class TestExecute(HookCase):
     def test_a_failing_hook_fails_the_step_and_leaves_no_record(self):
         outcome = execute(self.plan(ADVANCED), FailingRuns(self.tmpdir))
