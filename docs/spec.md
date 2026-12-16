@@ -419,7 +419,8 @@ The database relay (answer 5): where `database.server.engine` is
 `mariadb` or `postgresql`, keel writes `keel-access-relay-<port>.socket`
 on `[<address>]:<port>` (FreeBind; keel's firewall drops what comes to
 that address on another interface) and its `.service`, which runs
-`systemd-socket-proxyd 127.0.0.1:<port>` with a dynamic user. The
+`systemd-socket-proxyd 127.0.0.1:<port>` as the system user
+`_keel-relay`, which keel's package makes (keel#455). The
 database's bind addresses and accounts do not change: the connection
 comes from the loopback. A spec that declares no `database.server.engine`
 takes the engine installed on the node: the server binary of MariaDB or

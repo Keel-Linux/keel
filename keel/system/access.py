@@ -157,6 +157,15 @@ def relay_actions(state: AccessState, live: bool) -> list[Action]:
         elif unit not in state.sockets_active:
             actions.append(Run(("systemctl", "start", unit),
                                f"start {unit}: enabled, and not running"))
+        service = unit.removesuffix(".socket") + ".service"
+        written = f"{acc.RELAY_DIR}/{service}"
+        if written in changed and written in state.relays:
+            # the proxy that runs keeps its old properties (a dynamic
+            # user before keel#455) until it starts again; one that does
+            # not run starts with the next connection to its socket
+            actions.append(Run(("systemctl", "try-restart", service),
+                               f"restart {service} if it runs: its file"
+                               " changed"))
     return actions
 
 

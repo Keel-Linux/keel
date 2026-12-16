@@ -147,6 +147,23 @@ class TestPlan(unittest.TestCase):
         found = actions(state(), live=False, available=frozenset())
         self.assertEqual(argvs(found), [])
 
+    def test_a_relay_written_with_a_dynamic_user_is_rewritten(self):
+        """keel#455: a node upgraded from a keel that wrote DynamicUser=yes
+        gets the service file again, and a proxy that runs is restarted
+        so it runs as _keel-relay; one that failed (217/USER) starts with
+        the next connection to its socket"""
+        wanted = acc.relay_files(ACCESS, doc())
+        old = wanted[SERVICE].replace("User=_keel-relay", "DynamicUser=yes")
+        found = actions(state(relays={**wanted, SERVICE: old},
+                              sockets_active=frozenset()))
+        self.assertTrue(any(isinstance(one, WriteFile) and one.path == SERVICE
+                            and one.content == wanted[SERVICE]
+                            for one in found))
+        self.assertEqual(argvs(found), [
+            ("systemctl", "daemon-reload"),
+            ("systemctl", "start", "keel-access-relay-3306.socket"),
+            ("systemctl", "try-restart", "keel-access-relay-3306.service")])
+
     def test_a_changed_relay_restarts_and_a_stale_one_goes(self):
         wanted = acc.relay_files(ACCESS, doc())
         stale = "etc/systemd/system/keel-access-relay-5432.socket"

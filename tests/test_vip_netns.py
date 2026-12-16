@@ -164,7 +164,8 @@ class TestTheVipOnAPoorNetwork(unittest.TestCase):
         for name, seen in found["hardening"].items():
             with self.subTest(node=name):
                 controller, helper = seen["controller"], seen["helper"]
-                # a dynamic user, no capability at all, no new privileges
+                # the user _keel-vip, no capability at all, no new
+                # privileges
                 self.assertNotEqual(controller.get("Uid"), "0", seen)
                 self.assertEqual(int(controller["CapEff"], 16), 0, seen)
                 self.assertEqual(int(controller["CapBnd"], 16), 0, seen)

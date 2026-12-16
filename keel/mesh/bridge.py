@@ -3,10 +3,11 @@
 
 The root helper (`keel mesh serve` in keel-mesh-invite@<id>, or `keel
 mesh accept` in the foreground) starts the listener as its own unit,
-keel-mesh-listen@<id>, with a dynamic user, no capability and the
-sandbox of LISTENER_PROPERTIES. The listener binds the bridge's unix
-socket in its RuntimeDirectory, /run/keel/mesh-listen-<id>, mode 0700
-and its dynamic user's, so no other user can reach it; the socket is
+keel-mesh-listen@<id>, as the system user _keel-invite (keel.users), with
+no capability and the sandbox of LISTENER_PROPERTIES. The listener binds
+the bridge's unix socket in its RuntimeDirectory,
+/run/keel/mesh-listen-<id>, mode 0700 and that user's, so no other user
+can reach it; the socket is
 0600. The helper connects, and checks with SO_PEERCRED that the other
 end is the unit's MainPID, as systemd names it, and not root; a socket
 held by anything else is skipped, and the helper tries again until the
@@ -38,7 +39,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from keel import exits
+from keel import exits, users
 from keel.mesh.admit import Admitter, Response
 from keel.mesh.channel import context_from_paths, pem_fds
 from keel.mesh.listener import Listener, Params, bound, run
@@ -60,11 +61,15 @@ CONNECT_WAIT = 30
 RETRY = 0.05
 PEERCRED = struct.Struct("3i")
 STATUS = "/proc/self/status"
-# the listener's unit: a dynamic user, no capability, nothing writable,
-# IP and unix sockets only, the system calls of a service
+# the listener's unit: no capability, nothing writable, IP and unix
+# sockets only, the system calls of a service. Its user is a static one
+# of keel.users, which each start_unit names: never DynamicUser, which an
+# Incus host with kernel 6.1 and AppArmor refuses (keel#455). RemoveIPC
+# is what DynamicUser implied: the IPC objects of the user go when its
+# last unit stops
 LISTENER_PROPERTIES = (
-    "DynamicUser=yes",
     "NoNewPrivileges=yes",
+    "RemoveIPC=yes",
     "PrivateTmp=yes",
     "PrivateDevices=yes",
     "ProtectSystem=strict",
@@ -175,6 +180,7 @@ def start_unit(invite_id: str, path: str, seconds: int,
                    f"--property=RuntimeMaxSec={seconds}", *binds,
                    f"--property=RuntimeDirectory={runtime}",
                    "--property=RuntimeDirectoryMode=0700",
+                   f"--property=User={users.INVITE}",
                    *(f"--property={one}" for one in LISTENER_PROPERTIES),
                    f"--description=keel: the unprivileged listener of {kind}"
                    f" invite {invite_id}", *listener_command(path)))

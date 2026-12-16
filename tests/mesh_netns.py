@@ -40,9 +40,9 @@ then `up`), and records the change as apply does
 keel.network.confirm with the real `ip` probes. And the listener's
 unit: the root side starts `keel mesh listen` as a process of its own
 under `setpriv` with every capability dropped and no new privileges,
-where keel-mesh-listen@ adds a dynamic user and systemd's sandbox; the
-bridge checks it is that process (SO_PEERCRED), and the listener, which
-refuses to run with any capability, reports its CapEff.
+where keel-mesh-listen@ adds the user _keel-invite and systemd's
+sandbox; the bridge checks it is that process (SO_PEERCRED), and the
+listener, which refuses to run with any capability, reports its CapEff.
 
 With MESH_NETEM set (`250ms 25ms 2%`, say) every veth, both ends,
 delays by the first, with the second as jitter, and loses the third:
