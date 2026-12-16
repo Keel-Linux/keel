@@ -14,6 +14,7 @@ import threading
 import unittest
 from unittest import mock
 
+from keel.system.actions import Step
 from keel import commands, exits
 from keel.system import fwlock, fwrepair
 
@@ -79,7 +80,7 @@ class TestLock(LockCase):
                 mock.patch("keel.system.execute", side_effect=execute), \
                 mock.patch("keel.commands.ROOT_DEFAULT", self.root), \
                 mock.patch("keel.commands.record_overlays"):
-            plan.return_value.steps = (1,)
+            plan.return_value.steps = (Step("x", ()),)
             code = commands.apply_system({"version": 1}, self.root, False)
         self.assertEqual(code, exits.OK)
         self.assertEqual(seen, {"free": False})

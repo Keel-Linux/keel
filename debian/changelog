@@ -40,6 +40,34 @@ keel (0.23.176) unstable; urgency=medium
 
  -- Marcos Mendez <mendez.foto@gmail.com>  Wed, 16 Dec 2026 16:00:00 +0000
 
+keel (0.23.175) unstable; urgency=medium
+
+  * Handbook decision 0106: a node whose first boot read a preseeded spec
+    with installation.mode and no appliance was never converged (no
+    overlay, no Monit file, no firewall), and a person could not apply
+    its spec again.
+  * keel spec complete: writes appliance.name and each overlay the spec
+    leaves out, at the state the machine has now (systemd; an overlay
+    that runs no unit and was never applied takes the manifest's default
+    for the mode). Keeps the text of the file, keeps a copy beside it,
+    writes no firewall section. --dry-run writes nothing.
+  * keel diff: an "appliance: not declared" warning line (not drift) on
+    a spec that names no appliance where one is installed.
+  * apply --system after the first boot (RUN_FIRSTBOOT=false) does not
+    run the conf phase: it reads no secret file and writes no conf. The
+    files a preseed gave the first boot can be gone; the apply refused
+    with "secret file not found". --dry-run now checks the secret files
+    the same run reads, so it refuses what the apply refuses.
+  * apply: before its first action, the public ports the firewall closes
+    for the first time (rule B's first enforce, the first close of IPv4
+    22) in one line; the dry run says the same line.
+  * A simple node's spec that leaves out overlays.syncthing is no longer
+    refused by apply: no pair forms in simple, so the manifest default
+    is enough, with the warning keel diff and validate give (keel#224
+    still refuses it in the cloud modes).
+
+ -- Marcos Mendez <mendez.foto@gmail.com>  Wed, 16 Dec 2026 16:45:00 +0000
+
 keel (0.23.174) unstable; urgency=medium
 
   * keel#452: the first seed of a new MariaDB pair never took the physical

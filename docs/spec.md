@@ -1111,6 +1111,28 @@ refused, and each takes its default with the warning. There is no
 default to take without `installation.mode`, nor for an overlay whose
 default in the mode is `ask`: those stay errors.
 
+**A spec that names no appliance on a machine that has one.** A first
+boot whose spec declared `installation.mode` and no appliance (a
+preseed, before confconsole 2.2.3+keel30) never named the
+appliance, so keel converged no overlay, no Monit file and no firewall
+on that node. `keel diff` says it on an `appliance` line, a warning and
+not drift. `keel spec complete` writes `appliance.name` and each overlay
+of the chain the spec leaves out, at the state the machine has now (from
+systemd, as `inspect` reads it; an overlay that runs no unit and was
+never applied takes the manifest's default for the mode, which is what
+the image installed), so the next apply changes no overlay. An overlay
+whose units disagree (one enabled and one not) is not guessed: the
+command names it, writes nothing, and the person declares it. It keeps the
+text and comments of the file, adds the sections at its end (or writes
+the whole file again when an appended section would not read back as
+the same document), keeps the
+file as it was beside it (`instance.yaml.before-complete`, mode 0600),
+and writes no `firewall` section. `--dry-run` prints the lines and writes
+nothing. It needs `installation.mode`, which keel cannot read from the
+machine. Then `keel spec apply --system --dry-run` says which public
+ports the firewall closes (docs/apply.md) before the person applies
+(handbook decision 0106).
+
 `keel inspect` writes `appliance.name` from the one installed appliance
 manifest no other is built on, the overlays that own units from systemd,
 and `installation.mode` and the overlays without a unit from the spec the

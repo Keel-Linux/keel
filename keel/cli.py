@@ -164,6 +164,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--settings", default=NOTIFY_SETTINGS, metavar="FILE",
         help="the channels of the alert (default: %(default)s)",
     )
+    complete_parser = _add_spec_action(
+        spec_actions, "complete",
+        "write the appliance and each overlay the spec leaves out, at the"
+        " state the machine has now; starts and stops nothing (handbook"
+        " decision 0106)",
+        "keel.commands.spec_complete",
+    )
+    complete_parser.add_argument(
+        "--dry-run", action="store_true",
+        help="print what would be written and write nothing",
+    )
+    add_root_option(complete_parser, "read the manifests and units of")
     _add_spec_action(
         spec_actions, "render",
         "print the conf that apply would write, secrets masked",
@@ -1026,7 +1038,8 @@ def main(argv: list[str] | None = None) -> int:
     system = getattr(args, "system", False) or getattr(
         args, "system_only", False
     ) or getattr(args, "certificate_only", False) or args.command in (
-        "database", "mesh", "vip", "access")
+        "database", "mesh", "vip", "access") or getattr(
+        args, "handler", "") == "keel.commands.spec_complete"
     if getattr(args, "dry_run", False) and not system:
         parser.error("--dry-run requires --system or --system-only")
     if getattr(args, "defer_certificate", False) and not system:

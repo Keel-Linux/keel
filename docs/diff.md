@@ -224,6 +224,7 @@ listed after every other section:
 
 | Line | Declared | Observed |
 | --- | --- | --- |
+| `appliance` | nothing: the spec names no appliance | the installed appliance, a `not declared` line and a warning, not drift: keel converges no overlay, no Monit file and no firewall on this node; `keel spec complete` writes the sections (docs/spec.md, handbook decision 0106). No line on a machine with no appliance manifest |
 | `overlays.<name>` | `enabled` or `disabled` | from systemd (`is-enabled`, `is-active`; under `--root`, the `.wants` links): `enabled` when every unit of the overlay is enabled and runs, `disabled` when none is enabled and none runs, and otherwise each unit's state, which is drift |
 | `derived.monit` | the Monit file apply renders from the manifests and the spec | `/etc/keel/monit/keel-manifest.conf`, compared whole: absent, or a file that differs (a hand edit, or an overlay turned on or off behind the spec), is drift |
 | `derived.monit.included` | `monitor.enabled` | whether `/etc/monit/conf.d/keel-manifest.conf` is keel's link to that file |

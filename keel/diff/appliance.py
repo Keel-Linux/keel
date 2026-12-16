@@ -99,11 +99,31 @@ NOT_APPLIED = (
 )
 
 
+NO_APPLIANCE_DECLARED = (
+    "warning: the spec names no appliance, so keel converges no overlay,"
+    " no Monit file and no firewall on this node. keel spec complete"
+    " writes appliance.name and the overlays as they run now; then keel"
+    " spec apply --system --dry-run (handbook decision 0106)"
+)
+
+
+def undeclared_appliance(root: str) -> list[FieldDiff]:
+    """One line for a spec with no appliance on a machine that has one
+    installed (decision 0106); none on a machine of before 0041"""
+    from keel.inspect.overlays import probe_appliance_sections
+    sections, _ = probe_appliance_sections(Tree(root))
+    name = (sections.get("appliance") or {}).get("name")
+    if name is None:
+        return []
+    return [FieldDiff("appliance", NOT_DECLARED, None, name,
+                      NO_APPLIANCE_DECLARED)]
+
+
 def appliance_fields(declared: dict, root: str) -> list[FieldDiff]:
     """overlays.<name>, derived.monit and derived.monit.included"""
     appliance = declared.get("appliance")
     if not isinstance(appliance, dict):
-        return []
+        return undeclared_appliance(root)
     facts = gather(root, str(appliance.get("name")))
     resolved = facts.resolved
     if resolved is None:
