@@ -15,7 +15,9 @@ listener shows. It then sends the listener's parameters, which hold no
 key, and the invite's certificate and TLS key as two memfds over
 SCM_RIGHTS, so the TLS key is never written to a file. The invite's
 HMAC key never leaves the root side. The listener accepts the helper
-only as root (or as itself, in a test).
+only as root (HELPER_UID; a test sets its own uid), never as its own
+user, which the other listeners of its function have too (keel#455);
+and it makes its process not dumpable, so they cannot read its memory.
 
 From then on the listener forwards each request that passed its checks,
 as the bytes it received, and the helper answers with the Admitter's
@@ -61,6 +63,11 @@ CONNECT_WAIT = 30
 RETRY = 0.05
 PEERCRED = struct.Struct("3i")
 STATUS = "/proc/self/status"
+# the only peer a listener takes as its root helper: root. Never its own
+# uid, which every listener of its function has (keel#455): a sibling
+# listener must not take the place of the helper
+HELPER_UID = 0
+PR_SET_DUMPABLE = 4
 # the listener's unit: no capability, nothing writable, IP and unix
 # sockets only, the system calls of a service. Its user is a static one
 # of keel.users, which each start_unit names: never DynamicUser, which an
@@ -86,6 +93,9 @@ LISTENER_PROPERTIES = (
     "LockPersonality=yes",
     "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
     "SystemCallFilter=@system-service",
+    # the units of one function share a user: no reading or writing of
+    # a sibling's memory (keel#455)
+    "SystemCallFilter=~process_vm_readv process_vm_writev",
     "SystemCallArchitectures=native",
     "CapabilityBoundingSet=",
     "AmbientCapabilities=",
@@ -386,7 +396,19 @@ def capabilities(text: str) -> int:
     return -1
 
 
-def helper(path: str, own_uid: int) -> socket.socket | None:
+def undumpable(prctl=None) -> bool:
+    """This process is not dumpable: another process of its user (the
+    listeners of one function share it, keel#455) cannot ptrace it, or
+    open its /proc/<pid>/mem and /proc/<pid>/fd (the memfds of a key).
+    A child that runs another program is dumpable again. Whether it is
+    set"""
+    if prctl is None:
+        import ctypes
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    return prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0
+
+
+def helper(path: str, helper_uid: int) -> socket.socket | None:
     """The root helper's connection to the socket the listener binds at
     `path`, 0600 in its 0700 directory; None when none came. A peer that
     is neither root nor this user is dropped"""
@@ -405,7 +427,7 @@ def helper(path: str, own_uid: int) -> socket.socket | None:
                 return None
             _, uid, _ = PEERCRED.unpack(conn.getsockopt(
                 socket.SOL_SOCKET, socket.SO_PEERCRED, PEERCRED.size))
-            if uid in (0, own_uid):
+            if uid == helper_uid:
                 # one helper: nothing else will connect
                 os.remove(path)
                 return conn
@@ -422,7 +444,11 @@ def listen(path: str, clock: Callable[[], datetime],
         log(f"the mesh listener runs without capabilities, and this"
             f" process has {found:#x}: refused")
         return exits.APPLY_FAILED
-    sock = helper(path, os.getuid())
+    if not undumpable():
+        log("the mesh listener could not make itself not dumpable:"
+            " refused")
+        return exits.APPLY_FAILED
+    sock = helper(path, HELPER_UID)
     if sock is None:
         log(f"no root helper came to {path} within {CONNECT_WAIT} s")
         return exits.APPLY_FAILED

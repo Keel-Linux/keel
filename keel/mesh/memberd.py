@@ -262,7 +262,11 @@ def listen(path: str, clock: Callable[[], datetime],
         log(f"the members' listener runs without capabilities, and this"
             f" process has {found:#x}: refused")
         return exits.APPLY_FAILED
-    sock = bridge.helper(path, os.getuid())
+    if not bridge.undumpable():
+        log("the members' listener could not make itself not dumpable:"
+            " refused")
+        return exits.APPLY_FAILED
+    sock = bridge.helper(path, bridge.HELPER_UID)
     if sock is None:
         log(f"no root helper came to {path} within {bridge.CONNECT_WAIT} s")
         return exits.APPLY_FAILED

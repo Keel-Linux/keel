@@ -509,6 +509,10 @@ def control(path: str, err: Callable[[str], None],
         err(f"the VIP's controller runs without capabilities, and this"
             f" process has {found:#x}: refused")
         return exits.APPLY_FAILED
+    if not bridge.undumpable():
+        err("the VIP's controller could not make itself not dumpable:"
+            " refused")
+        return exits.APPLY_FAILED
     sock = connected_to_helper(path)
     if sock is None:
         err(f"no root helper answered at {path!r} within"

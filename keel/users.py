@@ -8,7 +8,9 @@ with kernel 6.1 and AppArmor, systemd cannot lock the socket pair that
 holds a dynamic user's UID, and the unit fails with 217/USER.
 
 One user for each function, so a process of one function cannot signal
-or read the processes of another, as with a dynamic user per unit:
+or read the processes of another. The processes of one function share
+their user: keel.mesh.bridge keeps them apart (not dumpable, no
+process_vm_readv or process_vm_writev, a helper of uid 0 alone):
 
 - RELAY: the database relays of network.access (systemd-socket-proxyd);
   they hold no secret;

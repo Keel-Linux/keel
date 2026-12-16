@@ -10,7 +10,13 @@ keel (0.23.177) unstable; urgency=medium
     with User=, keep every other sandbox line, and add RemoveIPC=yes (and
     RestrictSUIDSGID=yes on the relay), which DynamicUser implied. The
     next apply writes a relay .service again and restarts its proxy if
-    it runs; a transient unit takes the user at its next start.
+    it runs; a transient unit takes the user at its next start. The
+    processes of one function share their user, so a listener takes its
+    helper's connection from root alone (no longer from its own uid),
+    the listeners and the VIP's controller make themselves not dumpable
+    before they take a key, and the sandboxes (the relay's now with
+    SystemCallFilter=@system-service and the kernel protections) deny
+    process_vm_readv and process_vm_writev.
   * keel#456: keel diff said "overlays.anubis: same (enabled)" and "no
     drift" while anubis@keel.service was in a restart loop and keel-web's
     state hook had never run. A unit now runs only when systemd says
@@ -19,6 +25,8 @@ keel (0.23.177) unstable; urgency=medium
     overlays.<name>.hooks compares the record of the state hooks with
     what apply records now: no record, another state or another digest
     is drift, and the line says that keel spec apply --system runs them.
+    The digest reads a hook only when it is a regular file, so a FIFO
+    cannot hold diff, which runs as root.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 16:00:00 +0000
 

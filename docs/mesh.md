@@ -1524,9 +1524,15 @@ each function (`adduser --system --group --no-create-home --home
 - `_keel-relay`: the database relays of `network.access` (docs/spec.md).
 
 So a process of one function cannot signal or read the processes of
-another. Two invites that are open at the same time have the same user:
-each listener holds only the TLS key of its own invite, never an HMAC
-key. `RemoveIPC=yes` is what `DynamicUser=yes` implied: the IPC objects
+another. The processes of one function share their user (two invites
+open at the same time, or the relays of two ports), so keel keeps them
+apart in other ways: each listener and the VIP's controller makes its
+process not dumpable before it takes a key (`PR_SET_DUMPABLE`), so a
+sibling cannot ptrace it or open its `/proc/<pid>/mem` and
+`/proc/<pid>/fd`; the sandbox denies `process_vm_readv` and
+`process_vm_writev`; and a listener takes its helper's connection from
+root alone, never from its own user. A sibling can still send it a
+signal, which stops it but reads nothing. `RemoveIPC=yes` is what `DynamicUser=yes` implied: the IPC objects
 of the user go when its last unit stops. On that host `PrivateNetwork=`
 and `PrivateIPC=` start a unit but give it no namespace, so no unit of
 keel relies on them.

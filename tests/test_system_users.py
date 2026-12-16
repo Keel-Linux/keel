@@ -40,7 +40,11 @@ class TestUsers(unittest.TestCase):
         self.assertIsNotNone(loop)
         self.assertEqual(tuple(loop.group(1).split()), users.SYSTEM_USERS)
         made = script.index('adduser --system --group --no-create-home'
-                            ' --home /nonexistent --quiet "$user"')
+                            ' --home /nonexistent \\\n            --quiet'
+                            ' "$user"')
+        # no guard around it: adduser itself refuses a user of that name
+        # that is not a system user, and the configure fails
+        self.assertNotIn("getent passwd", script)
         # debhelper's section starts keel-mesh-members.service, whose
         # listener runs as one of them
         self.assertLess(loop.start(), made)

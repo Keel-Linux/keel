@@ -41,10 +41,11 @@ fi
 if [ "$1" = "configure" ]; then
     # one user for each function: the database relays of network.access,
     # an invite's listeners, the members' listener, the VIP's controller
+    # adduser keeps a system user that exists, and fails (so does the
+    # configure) for a user of that name that is not a system user
     for user in _keel-relay _keel-invite _keel-members _keel-vip; do
-        if ! getent passwd "$user" >/dev/null; then
-            adduser --system --group --no-create-home --home /nonexistent --quiet "$user"
-        fi
+        adduser --system --group --no-create-home --home /nonexistent \
+            --quiet "$user"
     done
 fi
 

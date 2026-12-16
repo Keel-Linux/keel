@@ -443,6 +443,17 @@ class TestObserve(ManifestCase):
         os.chmod(full, 0o755)
         self.assertNotEqual(self.observe().digest, unreadable)
 
+    def test_a_hook_that_is_a_fifo_is_not_read(self):
+        """diff reads the hooks as root (keel#456): a FIFO would hold
+        the read; it is refused and given no content"""
+        os.makedirs(join(self.root, CORAZA.lstrip("/") + ".d"))
+        os.mkfifo(join(self.root, CORAZA.lstrip("/") + ".d", "10fifo"))
+        executable(self.root, CORAZA)
+        found = self.observe()
+        self.assertTrue(any("is not a regular file" in one
+                            for one in found.problems), found.problems)
+        self.assertEqual(len(found.digest), 64)
+
     def test_the_record_is_read_back(self):
         executable(self.root, CORAZA)
         record = join(self.root, RECORD.format(name="coraza"))

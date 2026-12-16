@@ -220,6 +220,16 @@ def relay_files(access: dict, doc: dict,
             "PrivateDevices=yes",
             "CapabilityBoundingSet=",
             "RestrictAddressFamilies=AF_INET AF_INET6",
+            "ProtectKernelTunables=yes",
+            "ProtectKernelModules=yes",
+            "ProtectKernelLogs=yes",
+            "ProtectControlGroups=yes",
+            "RestrictNamespaces=yes",
+            "LockPersonality=yes",
+            "MemoryDenyWriteExecute=yes",
+            "SystemCallFilter=@system-service",
+            # the relays share a user: no reading of a sibling's memory
+            "SystemCallFilter=~process_vm_readv process_vm_writev",
             "SystemCallArchitectures=native",
         )) + "\n"
     return files

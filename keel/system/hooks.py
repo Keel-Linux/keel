@@ -147,13 +147,27 @@ def _digest(root: str, hooks: list[Hook]) -> str:
     """The hooks as they would run: each path and the hash of its content"""
     total = hashlib.sha256()
     for hook in hooks:
-        try:
-            with open(os.path.realpath(_under(root, hook.path)), "rb") as fob:
-                content = hashlib.sha256(fob.read()).hexdigest()
-        except OSError:
-            content = "unreadable"
+        content = _content_digest(os.path.realpath(_under(root, hook.path)))
         total.update(f"{hook.path}\0{content}\n".encode())
     return total.hexdigest()
+
+
+def _content_digest(path: str) -> str:
+    """The SHA-256 of a regular file's content; "unreadable" for what
+    is not one (a FIFO or a device would hold a read, keel#456: diff
+    reads it as root) or cannot be read"""
+    try:
+        handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return "unreadable"
+    if not stat.S_ISREG(os.fstat(handle).st_mode):
+        os.close(handle)
+        return "unreadable"
+    with os.fdopen(handle, "rb") as fob:
+        try:
+            return hashlib.sha256(fob.read()).hexdigest()
+        except OSError:
+            return "unreadable"
 
 
 def read_record(root: str, name: str) -> tuple[str, str] | None:
