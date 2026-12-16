@@ -9,11 +9,17 @@
 # tests/test_hook_bats.py runs that suite from pytest so the repository
 # keeps one required check, and fails instead of skipping when bats is
 # missing in CI; hence bats and shellcheck here.
+# workflow_dispatch: a run of main can be started again with one API call
+# (POST /repos/Keel-Linux/keel/actions/workflows/tests.yml/dispatches).
+# Forgejo has no API to re-run a run, and its web page does not take an API
+# token: push run 1550 of main (bb233dd) was red only from a flake of the
+# loaded runner (keel#352), and nothing could start it again.
 name: tests
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 jobs:
   # The netns jobs (slots-group: netns) take one of 2 slots of the runner
   # VM before they run (keel-linux/.github bin/ci-slot, keel#352): with
