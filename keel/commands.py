@@ -141,6 +141,95 @@ def spec_validate(args) -> int:
     return exits.OK
 
 
+COMPLETE_NEXT = (
+    "next: keel spec apply --system --dry-run, which says each public"
+    " port the firewall closes, then keel spec apply --system (handbook"
+    " decision 0106)"
+)
+COMPLETE_COPY = ".before-complete"
+
+
+def spec_complete(args) -> int:
+    """Write the appliance and the overlays the spec leaves out, at the
+    state the machine has now (keel.spec.complete); --dry-run prints
+    them and writes nothing"""
+    from keel.inspect.overlays import overlay_states, probe_appliance_sections
+    from keel.inspect.tree import Tree
+    import yaml
+
+    from keel.spec import complete as completion
+    path, root = args.spec, getattr(args, "root", ROOT_DEFAULT)
+    if not os.path.exists(path):
+        error(f"{path}: not found, nothing to complete")
+        return exits.SPEC_UNREADABLE
+    try:
+        doc = spec.load(path)
+        with open(path) as fob:
+            text = fob.read()
+    except (spec.SpecError, OSError) as e:
+        error(str(e))
+        return exits.SPEC_UNREADABLE
+    if completion.mode_of(doc) is None:
+        error(f"{path}: {completion.NO_MODE}")
+        return exits.SPEC_INVALID
+    tree = Tree(root)
+    name = completion.declared_name(doc)
+    if name is None:
+        sections, findings = probe_appliance_sections(tree)
+        name = (sections.get("appliance") or {}).get("name")
+        if name is None:
+            why = "; ".join(f.source for f in findings) or (
+                "no appliance manifest is installed")
+            error(f"{path}: appliance.name: not found on this machine:"
+                  f" {why}")
+            return exits.SPEC_INVALID
+    facts = gather_facts(root, name)
+    if facts.resolved is None:
+        error(f"{path}: appliance.name: {'; '.join(facts.problems)}")
+        return exits.SPEC_INVALID
+    observed, findings = overlay_states(tree, facts.resolved, {}, path)
+    why = {f.field.split(".", 1)[1]: f.source for f in findings
+           if f.field.startswith("overlays.")}
+    found = completion.complete(
+        doc, name, tuple(state.name for state in facts.resolved.overlays),
+        observed, why, facts.defaults)
+    if found.empty:
+        print(f"{path}: nothing to complete: it names the appliance and"
+              " every overlay of its chain")
+        return exits.OK
+    for line in found.said:
+        print(f"{path}: {line}")
+    if getattr(args, "dry_run", False):
+        print("dry run: nothing written")
+        return exits.OK
+    added = completion.appended_text(doc, found)
+    new = (text + ("" if text.endswith("\n") else "\n") + added
+           if added is not None else yaml.safe_dump(
+               completion.completed(doc, found), sort_keys=False,
+               default_flow_style=False))
+    try:
+        write_private(path + COMPLETE_COPY, text)
+        write_private(path, new)
+    except OSError as e:
+        error(f"{path}: not written: {e.strerror or e}")
+        return exits.CONF_ERROR
+    print(f"{path}: written; the spec as it was is in {path}"
+          f"{COMPLETE_COPY}")
+    print(COMPLETE_NEXT)
+    return exits.OK
+
+
+def write_private(path: str, text: str) -> None:
+    """Replace PATH with TEXT, mode 0600, through a file beside it"""
+    temporary = f"{path}.tmp"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                         0o600)
+    with os.fdopen(descriptor, "w") as fob:
+        fob.write(text)
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+
+
 def spec_render(args) -> int:
     """Print the conf that apply would write, with the secrets masked
 
@@ -166,7 +255,13 @@ def spec_apply(args) -> int:
     has already run the conf phase: the conf is neither read nor written
     and no secret is resolved, so a `generate: true` password the earlier
     hooks already applied is never regenerated behind their back. The
-    secret files therefore need not exist, as with --dry-run.
+    secret files therefore need not exist.
+
+    Once the first boot is over (first_boot_over), --system does the
+    same: the conf is read by the first boot only, and the secret files
+    a preseed gave it can be gone. A populated conf is kept, so no
+    secret file is read either. --dry-run checks the secret files that
+    the same run without it reads, and no other.
 
     A caller that builds the Namespace by hand, as confconsole does, gets
     the conf only.
@@ -177,8 +272,10 @@ def spec_apply(args) -> int:
     label = phase_label(system_only, certificate_only)
     dry_run = getattr(args, "dry_run", False)
     root = getattr(args, "root", ROOT_DEFAULT)
-    no_secrets = dry_run or system_only
-    doc, code = read_spec(args.spec, not no_secrets, root,
+    after_boot = with_system and not system_only and first_boot_over(root)
+    reads_secrets = not (system_only or after_boot
+                         or spec.conf_is_populated(args.conf))
+    doc, code = read_spec(args.spec, reads_secrets, root,
                           check_pair=with_system)
     if doc is None:
         return code
@@ -192,6 +289,8 @@ def spec_apply(args) -> int:
 
     if system_only:
         print(f"{label}: {args.conf} not read or written")
+    elif after_boot:
+        print(FIRST_BOOT_OVER.format(label=label, conf=args.conf))
     elif dry_run:
         print(f"dry run: {args.conf} not written")
     else:
@@ -210,6 +309,31 @@ def spec_apply(args) -> int:
         from keel.system import bootrefusal
         bootrefusal.clear(root)
     return code
+
+
+FIRST_BOOT_OVER = (
+    "{label}: the first boot is over (RUN_FIRSTBOOT=false in"
+    " /etc/default/inithooks): {conf} is not written and no secret file is"
+    " read, since only the first boot reads them"
+)
+
+
+def first_boot_over(root: str) -> bool:
+    """Whether inithooks says its first boot is over: RUN_FIRSTBOOT=false,
+    the last such line, as bash reads it (98finalize writes it). A machine
+    with no inithooks keeps the conf phase"""
+    from keel.system.fwstate import INITHOOKS_DEFAULT, RUN_FIRSTBOOT_RE
+    try:
+        with open(os.path.join(root, INITHOOKS_DEFAULT)) as fob:
+            lines = fob.read().splitlines()
+    except OSError:
+        return False
+    value = ""
+    for line in lines:
+        found = RUN_FIRSTBOOT_RE.match(line)
+        if found:
+            value = found.group(2)
+    return value.lower() == "false"
 
 
 def locked_apply(args, doc: dict, root: str, dry_run: bool,
@@ -349,6 +473,9 @@ def apply_system(
     if not plan.steps:
         print(f"{label}: nothing declared that this phase converges")
         return exits.OK
+    from keel.system.firewall import forewarned
+    for line in forewarned(plan):
+        print(f"{label}: before any change: {line}")
     with firewall_lock(root, dry_run) as held:
         if not held:
             error(f"{label}: keel firewall repair still holds the firewall"

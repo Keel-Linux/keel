@@ -53,14 +53,44 @@ or writes a file. Commands are run with argv lists, never through a shell.
 Every decision is unit tested against fixture trees under `--root`,
 exactly as `inspect` is.
 
+### After the first boot: no conf and no secret file
+
+Only the first boot reads the conf: inithooks' last hook empties it and
+writes `RUN_FIRSTBOOT=false` in `/etc/default/inithooks`. A preseed can
+give the first boot secret files (`secrets.root_password.file`) that are
+gone afterwards. So once that file says `RUN_FIRSTBOOT=false`, `apply
+--system` runs phase 2 alone, as `--system-only` does, and says so on its
+first line; it reads no secret file and writes no conf. A populated conf
+is kept, so no secret file is read for it either. Before, the second
+`apply --system` of a person on such a node refused with `secret file not
+found`, while the dry run had passed (handbook decision 0106).
+
+```
+$ keel spec apply --system
+apply --system: the first boot is over (RUN_FIRSTBOOT=false in /etc/default/inithooks): /etc/inithooks.conf is not written and no secret file is read, since only the first boot reads them
+```
+
+### Before any change: the public ports the firewall closes
+
+When an apply moves the firewall to enforce for the first time, or
+closes SSH on IPv4 for the first time (decision 0098, answer 6), it says
+before its first action each public port it closes, in one line, and the
+dry run says the same line (handbook decision 0106):
+
+```
+apply --system: before any change: the firewall closes these public ports for the first time, and a new connection to them is refused: tcp 22 on IPv4 (sshd; SSH stays open on IPv6 and on the access network); tcp 0.0.0.0:12321 of webmin.service (miniserv.pl). To see it with no change: keel spec apply --system --dry-run; to keep a port open: firewall.allow; to close nothing: firewall.state: report (decisions 0097, 0098, 0106)
+```
+
+A node that is in enforce already is not told again.
+
 ### Options
 
 | Option | Meaning |
 | --- | --- |
-| `--system` | Run phase 2 after phase 1. Root on the live system (exit 15 otherwise) |
+| `--system` | Run phase 2 after phase 1. Root on the live system (exit 15 otherwise). Once the first boot is over, phase 1 is not run (below) |
 | `--system-only` | Run phase 2 and not phase 1: the conf is neither read nor written and no secret is resolved. Root on the live system |
 | `--certificate-only` | Run the `tls.acme` step of phase 2 and nothing else. The conf is neither read nor written, no secret is resolved, no database server is started, and no overlay is recorded. `keel-certificate.service` passes it when the init fence stops for good (keel#320). Root on the live system. Not with `--system`, `--system-only` or `--defer-certificate` |
-| `--dry-run` | With either flag: print the plan and change nothing, not even the conf. Reads no secret, so the secret files need not exist. Needs no root |
+| `--dry-run` | With either flag: print the plan and change nothing, not even the conf. It checks the secret files that the same run without `--dry-run` reads, and no others (below): so it refuses what the apply refuses. Needs no root |
 | `--root DIR` | The filesystem phase 2 converges: `/` (the default, the live system) or a scratch tree. Phase 1 is not affected; the conf path is `--conf` |
 | `--defer-certificate` | With either flag: write `tls.acme` but ask no certificate authority for a certificate in this run. The first boot hook passes it. See "tls.acme" below |
 | `--destroy-local-database` | Confirm, for this run only, that making this node a replica may drop the databases this server holds. Without it apply refuses and changes nothing. See "database.server" below |
