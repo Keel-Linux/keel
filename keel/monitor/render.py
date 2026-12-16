@@ -59,6 +59,7 @@ SYSTEM = (
     ("cpu", "cpu usage > {warn}%", "keel_cpu"),
     ("load_per_core", "loadavg (1min) per core > {warn}", "keel_load"),
 )
+MAIL_CHECK = "/usr/bin/python3 -B -m keel mail check"
 # the check name keel notify is given, per spec check
 NOTIFY_CHECK = {"load_per_core": "load"}
 
@@ -122,7 +123,7 @@ def block(head: str, lines: list[str]) -> str:
 
 
 def render(checks: dict, mounts: list[Mount], notify: tuple[str, ...],
-           cycle: int) -> str:
+           cycle: int, mail: bool = False) -> str:
     """The whole file, from effective checks (keel.monitor.settings)
 
     `notify` is the argv prefix of keel notify; the level, the check and
@@ -146,7 +147,18 @@ def render(checks: dict, mounts: list[Mount], notify: tuple[str, ...],
         )))
     for iface, check in checks["network"].items():
         blocks.append(network_block(iface, check, writer))
+    if mail:
+        blocks.append(mail_block(writer))
     return "\n".join(blocks)
+
+
+def mail_block(writer: Writer) -> str:
+    """A message deferred too long: the relay fails (0092, amendment 5.5);
+    the reason is the output of keel mail check, in monit's description"""
+    return block(f"check program keel_mail_queue with path \"{MAIL_CHECK}\"",
+                 writer.test("status != 0",
+                             writer.command("warn", "mail"),
+                             writer.command("recovery", "mail")))
 
 
 def filesystem_blocks(checks: dict, mount: Mount, name: str,

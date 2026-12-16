@@ -63,3 +63,28 @@ EOF2
     [ "$status" -eq 0 ]
     [ "$(stat -c %a "$TMP/root/etc/keel/secrets")" = "750" ]
 }
+
+@test "a relay of the old console screen is adopted (0092)" {
+    fake_keel 0
+    mkdir -p "$TMP/root/etc/postfix"
+    : > "$TMP/root/etc/postfix/sasl_passwd"
+    run sh "$POSTINST" configure 0.23.173
+    [ "$status" -eq 0 ]
+    grep -qx "mail adopt --root $TMP/root" "$TMP/keel.argv"
+}
+
+@test "no old relay, no adopt" {
+    fake_keel 0
+    run sh "$POSTINST" configure 0.23.173
+    [ "$status" -eq 0 ]
+    ! grep -q "mail adopt" "$TMP/keel.argv"
+}
+
+@test "a failed adopt is said and never fails the upgrade" {
+    fake_keel 16
+    mkdir -p "$TMP/root/etc/postfix"
+    : > "$TMP/root/etc/postfix/sasl_passwd"
+    run sh "$POSTINST" configure 0.23.173
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"run keel mail adopt"* ]]
+}

@@ -170,10 +170,11 @@ class WriteFile:
     """
 
     path: str
-    content: str | bytes
-    mode: int
-    owner: str | None
-    summary: str
+    # a table can hold a password (keel_relay_passwd): never in a repr
+    content: str | bytes = field(repr=False)
+    mode: int = 0o644
+    owner: str | None = None
+    summary: str = ""
 
     def describe(self) -> str:
         owner = f", owner {self.owner}" if self.owner else ""

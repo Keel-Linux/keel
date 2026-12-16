@@ -8,5 +8,5 @@ without loading keel.monitor.notify or keel.monitor.channelfile.
 PATH = "/etc/keel/monitor.json"
 LEVELS = ("warn", "critical", "recovery")
 CHECKS = ("disk", "inodes", "memory", "swap", "cpu", "load", "link",
-          "throughput", "service", "restarts")
+          "throughput", "service", "restarts", "mail")
 DIRECTIONS = ("upload", "download")

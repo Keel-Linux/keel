@@ -29,10 +29,11 @@ from keel.inspect.report import NOT_INFERRED, Finding, Inspection
 from keel.network import wireguard
 from keel.spec.constants import TOP_LEVEL_KEYS
 from keel.spec.origins import canonical as canonical_origin
+from keel.spec.validate_mail import DEFAULT_PORT, DEFAULT_TLS
 
 OBSERVED_SECTIONS = (
     "instance", "network", "tls", "security", "hub", "users", "locale",
-    "database", "monitor", "appliance",
+    "database", "monitor", "appliance", "mail",
 )
 NOT_COMPARED_REASONS = {
     "secrets": "values are never read, on either side",
@@ -53,6 +54,7 @@ SECRET_PREFIXES = (
     "database.server.replication.secret",
     "database.client.primary.secret",
     "network.overlay.wireguard.private_key",
+    "mail.relay.password",
 )
 # A feature the spec turns off with one field. Its other fields stay in
 # the file, ready for the day the switch is turned on, and are not
@@ -431,6 +433,8 @@ def compare_section(
         declared = with_overlay_defaults(with_slaac_default(declared))
     if section == "network":
         declared, observed = peers_by_key(declared), peers_by_key(observed)
+    if section == "mail":
+        declared = with_relay_defaults(declared)
     wanted = dict(flatten(section, declared or {}))
     found = dict(flatten(section, observed or {}))
     skipped = not_compared(section, wanted)
@@ -452,6 +456,15 @@ def compare_section(
         if path not in wanted
     ]
     return fields
+
+
+def with_relay_defaults(mail: object) -> object:
+    """The port and the TLS level apply writes when the relay names none
+    (0092), so a relay declared without them is compared as written"""
+    if not isinstance(mail, dict) or not isinstance(mail.get("relay"), dict):
+        return mail
+    relay = {"port": DEFAULT_PORT, "tls": DEFAULT_TLS, **mail["relay"]}
+    return {**mail, "relay": relay}
 
 
 def with_slaac_default(network: dict) -> dict:
