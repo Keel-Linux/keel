@@ -262,9 +262,9 @@ def listen(path: str, clock: Callable[[], datetime],
         log(f"the members' listener runs without capabilities, and this"
             f" process has {found:#x}: refused")
         return exits.APPLY_FAILED
-    if not bridge.undumpable():
-        log("the members' listener could not make itself not dumpable:"
-            " refused")
+    if not bridge.confine():
+        log("the members' listener could not set no new privileges"
+            " and not dumpable: refused")
         return exits.APPLY_FAILED
     sock = bridge.helper(path, bridge.HELPER_UID)
     if sock is None:

@@ -1,5 +1,6 @@
 # Copyright (c) 2026 KeelLinux maintainers
-"""A listener trusts root alone, and is not dumpable (keel#455)
+"""A listener trusts root alone, gains no privilege and is not dumpable
+(keel#455)
 
 Every listener of one function runs as the same system user
 (keel.users). A sibling listener of that user must not take the place
@@ -47,16 +48,21 @@ class TestTheRules(unittest.TestCase):
         with mock.patch.object(bridge, "CONNECT_WAIT", 0.3):
             self.assertIsNone(bridge.helper(path, bridge.HELPER_UID))
 
-    def test_undumpable_asks_prctl(self):
+    def test_confine_asks_prctl(self):
         calls = []
-        self.assertTrue(bridge.undumpable(
+        self.assertTrue(bridge.confine(
             lambda *args: calls.append(args) or 0))
-        self.assertEqual(calls, [(bridge.PR_SET_DUMPABLE, 0, 0, 0, 0)])
-        self.assertFalse(bridge.undumpable(lambda *args: -1))
+        self.assertEqual(calls, [(bridge.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
+                                 (bridge.PR_SET_DUMPABLE, 0, 0, 0, 0)])
+        self.assertFalse(bridge.confine(lambda *args: -1))
+        # a refused PR_SET_DUMPABLE alone is a refusal too
+        self.assertFalse(bridge.confine(
+            lambda option, *args: -1 if option == bridge.PR_SET_DUMPABLE
+            else 0))
 
-    def test_each_side_refuses_to_run_dumpable(self):
+    def test_each_side_refuses_to_run_unconfined(self):
         said = []
-        with mock.patch.object(bridge, "undumpable", return_value=False):
+        with mock.patch.object(bridge, "confine", return_value=False):
             self.assertEqual(bridge.listen("/nonexistent", None, said.append,
                                            self.status), exits.APPLY_FAILED)
             self.assertEqual(memberd.listen(
@@ -67,7 +73,8 @@ class TestTheRules(unittest.TestCase):
                              exits.APPLY_FAILED)
         self.assertEqual(len(said), 3)
         for line in said:
-            self.assertIn("could not make itself not dumpable", line)
+            self.assertIn("could not set no new privileges and not"
+                          " dumpable", line)
 
     def test_the_sandbox_denies_a_sibling_s_memory(self):
         self.assertIn("SystemCallFilter=~process_vm_readv"

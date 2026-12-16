@@ -1526,8 +1526,9 @@ each function (`adduser --system --group --no-create-home --home
 So a process of one function cannot signal or read the processes of
 another. The processes of one function share their user (two invites
 open at the same time, or the relays of two ports), so keel keeps them
-apart in other ways: each listener and the VIP's controller makes its
-process not dumpable before it takes a key (`PR_SET_DUMPABLE`), so a
+apart in other ways: each listener and the VIP's controller sets no new
+privileges on its process and makes it not dumpable before it takes a
+key (`PR_SET_NO_NEW_PRIVS`, `PR_SET_DUMPABLE`), so a
 sibling cannot ptrace it or open its `/proc/<pid>/mem` and
 `/proc/<pid>/fd`; the sandbox denies `process_vm_readv` and
 `process_vm_writev`; and a listener takes its helper's connection from

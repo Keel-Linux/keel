@@ -68,6 +68,7 @@ STATUS = "/proc/self/status"
 # listener must not take the place of the helper
 HELPER_UID = 0
 PR_SET_DUMPABLE = 4
+PR_SET_NO_NEW_PRIVS = 38
 # the listener's unit: no capability, nothing writable, IP and unix
 # sockets only, the system calls of a service. Its user is a static one
 # of keel.users, which each start_unit names: never DynamicUser, which an
@@ -396,16 +397,20 @@ def capabilities(text: str) -> int:
     return -1
 
 
-def undumpable(prctl=None) -> bool:
-    """This process is not dumpable: another process of its user (the
-    listeners of one function share it, keel#455) cannot ptrace it, or
-    open its /proc/<pid>/mem and /proc/<pid>/fd (the memfds of a key).
-    A child that runs another program is dumpable again. Whether it is
-    set"""
+def confine(prctl=None) -> bool:
+    """This process and its children never gain privileges, whatever
+    the unit set: NoNewPrivileges= of a transient unit did not reach the
+    process in the CI container, where DynamicUser had implied it
+    (keel#455). And this process is not dumpable: another process of
+    its user (the listeners of one function share it) cannot ptrace it,
+    or open its /proc/<pid>/mem and /proc/<pid>/fd (the memfds of a
+    key); a child that runs another program is dumpable again. Whether
+    both are set"""
     if prctl is None:
         import ctypes
         prctl = ctypes.CDLL(None, use_errno=True).prctl
-    return prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0
+    return (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+            and prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0)
 
 
 def helper(path: str, helper_uid: int) -> socket.socket | None:
@@ -444,9 +449,9 @@ def listen(path: str, clock: Callable[[], datetime],
         log(f"the mesh listener runs without capabilities, and this"
             f" process has {found:#x}: refused")
         return exits.APPLY_FAILED
-    if not undumpable():
-        log("the mesh listener could not make itself not dumpable:"
-            " refused")
+    if not confine():
+        log("the mesh listener could not set no new privileges"
+            " and not dumpable: refused")
         return exits.APPLY_FAILED
     sock = helper(path, HELPER_UID)
     if sock is None:

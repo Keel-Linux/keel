@@ -13,8 +13,8 @@ keel (0.23.177) unstable; urgency=medium
     it runs; a transient unit takes the user at its next start. The
     processes of one function share their user, so a listener takes its
     helper's connection from root alone (no longer from its own uid),
-    the listeners and the VIP's controller make themselves not dumpable
-    before they take a key, and the sandboxes (the relay's now with
+    the listeners and the VIP's controller set no new privileges and
+    not dumpable on their process before they take a key, and the sandboxes (the relay's now with
     SystemCallFilter=@system-service and the kernel protections) deny
     process_vm_readv and process_vm_writev.
   * keel#456: keel diff said "overlays.anubis: same (enabled)" and "no
