@@ -46,8 +46,8 @@ version: 1
 
 The other top level keys are `instance`, `network`, `tls`, `secrets`, `app`,
 `hub`, `security`, `first_login_wizard`, `preseed`, `users`, `locale`,
-`database`, `monitor`, `appliance`, `installation`, `overlays`, `firewall`
-and `object_store`, each optional and each a mapping except `first_login_wizard`. A file with `version: 1` and nothing else is valid and renders to an
+`database`, `monitor`, `appliance`, `installation`, `overlays`, `firewall`,
+`object_store` and `mail`, each optional and each a mapping except `first_login_wizard`. A file with `version: 1` and nothing else is valid and renders to an
 empty conf.
 
 ## instance
@@ -1230,6 +1230,48 @@ copy of the secret that Garage reads, `/etc/garage.toml` and the local
 endpoint of an application. No key goes over the network: each node
 derives the node id of each peer from the secret and the address of the
 peer.
+
+## mail
+
+Where the local Postfix sends the mail of the node (handbook decision 0092
+and its amendment of 2026-12-16). Each application sends to `127.0.0.1:25`
+or `/usr/sbin/sendmail`; this section says what Postfix does next. The
+console screen Mail Relay writes it.
+
+```yaml
+mail:
+  relay:
+    host: smtp.example.org
+    port: 587
+    user: keel@example.org
+    password: {file: /etc/keel/secrets/mail_relay_password}
+    tls: verify
+    send_as: keel@example.org
+```
+
+| Field | State | Notes |
+| --- | --- | --- |
+| `mail` | system | Absent: `apply --system` does not change Postfix, and `keel diff` shows the relay it finds as not declared. A relay of the old console screen stays until the screen saves it again or `keel mail adopt` moves it (the upgrade of keel runs it) |
+| `mail.relay` | system | Required in the section. `skip` is direct delivery: `apply --system` removes the relay settings, the password table and its `.db`, and sets `smtp_tls_security_level = may`. A mapping is a relay |
+| `mail.relay.host` | system | Required. A name, or an IP address with `tls` `encrypt` or `may` |
+| `mail.relay.port` | system | 1 to 65535, default 587. 465 writes `smtp_tls_wrappermode = yes` and refuses `tls: may` |
+| `mail.relay.user`, `.password` | system | Both or neither. The password is a `file:` secret reference; `apply --system` copies it to `/etc/postfix/keel_relay_passwd` (mode 0600) and runs `postmap`. `keel diff` does not compare the reference |
+| `mail.relay.tls` | system | `verify` (default): TLS with the certificate checked against the system authorities and `host` (Postfix level `secure`). `encrypt`: TLS, no check. `may`: TLS when offered, only with no password and not on port 465 |
+| `mail.relay.send_as` | system | Optional. Each envelope sender and the `From:` header become this address when the message leaves the node; the old address stays in the display name (`"WordPress (wordpress@DOMAIN)" <send_as>`). `Reply-To:`, `To:` and `Cc:` stay. The screen writes it only when the relay refuses the address of the application |
+
+With the section, `apply --system` also sets `myhostname` to
+`instance.fqdn`, or to `app.domain` when it holds a dot, and
+`myorigin = $myhostname`, so mail to `root` keeps a full name and stays on
+the node, where the alias of `security.alerts` sends it on. It sets
+`notify_classes = bounce, resource, software`. When `monitor.enabled` is
+true and the spec declares a relay, monit runs `keel mail check`: a
+message deferred for 15 minutes or more goes to every channel of
+`monitor.notify` as the check `mail`.
+
+`keel mail test [--to ADDRESS]` sends one message and shows the `status=`
+line Postfix logs for it (exit 0 sent, 1 deferred or bounced, 2 no result
+in time). `keel mail check [--older-than MINUTES]` and `keel mail flush`
+look at and send the queue.
 
 ## Not in the spec yet
 

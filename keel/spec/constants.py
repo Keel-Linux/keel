@@ -36,6 +36,7 @@ TOP_LEVEL_KEYS = (
     "overlays",
     "firewall",
     "object_store",
+    "mail",
 )
 SECRET_VARS = {
     "root_password": "ROOT_PASS",

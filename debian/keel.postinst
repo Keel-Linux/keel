@@ -17,6 +17,12 @@
 # This also starts keel-firewall-watch.timer again, which debhelper
 # does not start (--no-start, decision 0073): so the upgrade leaves it
 # as it found it.
+#
+# A relay the old confconsole screen wrote (/etc/postfix/sasl_passwd,
+# TLS may, no port 465 mode) moves once to what keel writes, with TLS
+# encrypt and the password kept: keel mail adopt (handbook 0092,
+# amendment of 2026-12-16, section 7). A failure is said and never fails
+# the upgrade.
 set -e
 
 marker=${KEEL_UPGRADE_MARKER:-/run/keel/upgrading}
@@ -33,6 +39,11 @@ fi
 
 if [ "$1" = "configure" ] && command -v keel >/dev/null 2>&1; then
     keel network mtu || echo "keel: the overlay's MTU was not set; keel spec apply --system sets it" >&2
+fi
+
+if [ "$1" = "configure" ] && command -v keel >/dev/null 2>&1 \
+    && [ -e "${DPKG_ROOT:-}/etc/postfix/sasl_passwd" ]; then
+    keel mail adopt --root "${DPKG_ROOT:-/}" || echo "keel: the old mail relay was not adopted; run keel mail adopt" >&2
 fi
 
 #DEBHELPER#

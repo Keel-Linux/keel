@@ -1,3 +1,34 @@
+keel (0.23.176) unstable; urgency=medium
+
+  * New spec section mail (handbook 0092, amendment of 2026-12-16): the
+    relay of the local Postfix. relay: skip is direct delivery; a relay
+    has host, port, user, a password as a file: secret reference, tls
+    (verify, encrypt, may) and send_as. apply --system writes main.cf by
+    key and keeps each other line, the password table (0600, postmap),
+    and reloads Postfix. Port 465 writes smtp_tls_wrappermode = yes.
+    Validation refuses tls may with a password or with port 465.
+  * send_as: each envelope sender (sender_canonical_maps, class
+    envelope_sender) and the From: header (smtp_header_checks) become
+    this address; the old address stays in the display name. Recipients,
+    Reply-To and Cc stay. smtp_generic_maps is not used: it changes
+    recipients too (tested on BR1).
+  * With a mail section, myhostname is instance.fqdn (or a dotted
+    app.domain) and myorigin = $myhostname, so root@ gets a full name and
+    stays local, where the alias of security.alerts sends it on.
+    notify_classes = bounce, resource, software.
+  * An absent mail section leaves Postfix alone; inspect reads the
+    section, and keel diff compares it (a hand edit of main.cf is drift).
+  * keel mail test sends one message and shows the status= line of
+    Postfix for it. keel mail check fails on a message deferred for 15
+    minutes or more; with a declared relay and the monitor on, monit
+    runs it and keel notify sends the check mail to each channel. keel
+    mail flush. keel mail adopt moves a relay of the old console screen
+    (sasl_passwd, tls may) to keel's tables with tls encrypt, send_as =
+    the login when it is an address, the password kept and sasl_passwd
+    removed; the postinst runs it when sasl_passwd exists.
+
+ -- Marcos Mendez <mendez.foto@gmail.com>  Wed, 16 Dec 2026 16:00:00 +0000
+
 keel (0.23.173) unstable; urgency=medium
 
   * keel#444: before a planned release of the VIP, the old MariaDB primary

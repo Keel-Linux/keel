@@ -426,7 +426,56 @@ def build_parser() -> argparse.ArgumentParser:
     add_assemble_options(assemble_parser)
     add_manifest_parser(subparsers)
     add_firewall_parser(subparsers)
+    add_mail_parser(subparsers)
     return parser
+
+
+def add_mail_parser(subparsers) -> None:
+    """keel mail: the relay of the local Postfix (decision 0092)"""
+    mail_parser = subparsers.add_parser(
+        "mail",
+        help="test the mail relay, check and flush the queue, adopt the"
+        " relay of the old console screen (decision 0092)",
+    )
+    mail_actions = mail_parser.add_subparsers(dest="action", metavar="ACTION")
+    test_parser = mail_actions.add_parser(
+        "test",
+        help="send one message through the local Postfix and show the"
+        " status= line it logs for it: sent, deferred or bounced, with the"
+        " reason of the relay; exit 0 sent, 1 not sent, 2 no result yet",
+    )
+    add_common_options(test_parser)
+    test_parser.add_argument(
+        "--to", default="", metavar="ADDRESS",
+        help="where to send (default: security.alerts, else app.email of"
+        " the spec)")
+    test_parser.add_argument(
+        "--wait", type=float, default=60.0, metavar="SECONDS",
+        help="how long to wait for the result (default: %(default)s)")
+    test_parser.set_defaults(handler="keel.commands.mail_test")
+    check_parser = mail_actions.add_parser(
+        "check",
+        help="fail when a message waits in the deferred queue for the"
+        " given minutes or more; what monit runs (0092, amendment 5.5)",
+    )
+    check_parser.add_argument(
+        "--older-than", type=float, default=15.0, metavar="MINUTES",
+        help="the age that fails (default: %(default)s; 0: any deferred"
+        " message)")
+    check_parser.set_defaults(handler="keel.commands.mail_check")
+    flush_parser = mail_actions.add_parser(
+        "flush", help="ask Postfix to try each queued message again now")
+    flush_parser.set_defaults(handler="keel.commands.mail_flush")
+    adopt_parser = mail_actions.add_parser(
+        "adopt",
+        help="move a relay the old console screen wrote (sasl_passwd, TLS"
+        " may) to what keel writes, with TLS encrypt and the password"
+        " kept; nothing when the spec has a mail section or no such relay"
+        " exists; what the upgrade of keel runs",
+    )
+    add_common_options(adopt_parser)
+    add_root_option(adopt_parser, "adopt the relay of")
+    adopt_parser.set_defaults(handler="keel.commands.mail_adopt")
 
 
 def add_firewall_parser(subparsers) -> None:

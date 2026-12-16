@@ -138,6 +138,10 @@ def headline(event: Event) -> str:
         if event.level == "recovery":
             return f"the link of {event.target} is up again."
         return f"the link of {event.target} is down."
+    if event.check == "mail":
+        if event.level == "recovery":
+            return "no message waits late in the mail queue now."
+        return "mail waits in the queue: the relay does not take it."
     if event.check == "throughput":
         which = f"{event.target} {event.direction}".strip()
         if event.level == "recovery":
