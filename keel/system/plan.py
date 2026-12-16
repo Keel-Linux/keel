@@ -10,6 +10,7 @@ from keel.system.firewall import plan_firewall
 from keel.system.hostname import plan_hostname
 from keel.system.hosts import plan_hosts
 from keel.system.locale import plan_locale
+from keel.system.mail import plan_mail
 from keel.system.monitor import plan_monitor
 from keel.system.network import DEFAULT_WINDOW, plan_network
 from keel.system.objectstore import plan_object_store
@@ -58,6 +59,8 @@ def plan(
     steps += plan_users(doc.get("users") or {}, state)
     steps += plan_locale(doc.get("locale") or {}, state)
     steps += plan_security(doc.get("security") or {}, state)
+    # after the hostname, whose rename also edits myhostname (0092)
+    steps += plan_mail(doc, state.mail, state.live, state.available)
     steps += plan_tls(doc.get("tls") or {}, state, defer_certificate)
     steps += plan_database(doc, state.database, confirmed, spec)
     steps += plan_patroni(state.patroni, spec)

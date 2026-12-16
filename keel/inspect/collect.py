@@ -22,6 +22,7 @@ from keel.inspect.dbreading import without_listens
 from keel.inspect.hostname import probe_hostname
 from keel.inspect.ipv6 import Runtime
 from keel.inspect.locale import probe_locale
+from keel.inspect.mail import probe_mail
 from keel.inspect.monitor import monit_cycle, probe_monitor
 from keel.inspect.network import probe_network
 from keel.inspect.overlays import probe_appliance_sections
@@ -39,6 +40,7 @@ from keel.network import wgkeys
 from keel.network import wireguard
 from keel.network.wireguard import CONF_DIR, MODULE
 from keel.spec import SCHEMA_VERSION
+from keel import mailconf
 
 OFFLINE = "not run: the root is not the live system"
 OVERLAY_FILES = f"{CONF_DIR}/*.conf"
@@ -138,6 +140,13 @@ def inspect_root(
                                    tree.read(paths.MONITOR_SETTINGS))
     findings += found
     _add(spec, "monitor", monitor)
+
+    mail, found = probe_mail(
+        tree.read(mailconf.MAIN_CF), tree.read(mailconf.PASSWD_MAP),
+        tree.read(mailconf.OLD_PASSWD_MAP), tree.read(mailconf.SENDER_MAP),
+    )
+    findings += found
+    _add(spec, "mail", mail)
 
     sections, found = probe_appliance_sections(tree)
     findings += found

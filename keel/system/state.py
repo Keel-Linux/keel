@@ -21,6 +21,7 @@ from keel.inspect.tree import File, Tree
 from keel.system.appstate import ApplianceState, observe_appliance
 from keel.system.dbpatroni import PatroniState, observe_patroni
 from keel.system.dbstate import DatabaseState, observe_database
+from keel.system.mail import MailState, observe_mail
 from keel.system.monstate import MonitorState, observe_monitor
 from keel.system.netstate import NetworkState, observe_network
 from keel.system.objectstore import StoreState, observe_store
@@ -65,6 +66,7 @@ COMMANDS = (
     "useradd", "usermod", "timedatectl", "locale-gen", "localedef", "newaliases",
     "hostnamectl", "hostname", "systemctl", "ifup", "ifdown", "ip",
     "systemd-run", "monit", "wg", "wg-quick", "cscli", "nft", "nginx",
+    "postmap",
 )
 
 
@@ -111,6 +113,7 @@ class SystemState:
     trusted: TrustedState | None = None
     store: StoreState | None = None
     observer: ObserverState | None = None
+    mail: MailState | None = None
 
 
 def observe(root: str, doc: dict, start: bool = False,
@@ -174,6 +177,7 @@ def observe(root: str, doc: dict, start: bool = False,
         trusted=observe_trusted(root),
         store=observe_store(root, doc, live),
         observer=observe_observer(root),
+        mail=observe_mail(root, doc),
     )
 
 

@@ -1348,3 +1348,77 @@ def assemble(args) -> int:
     for line in report.lines():
         print(line)
     return exits.OK
+
+
+def loaded(path: str) -> dict:
+    """The spec as written, not validated: what keel mail reads of it
+    must not depend on a secret file a first boot removed"""
+    try:
+        doc = spec.load(path)
+    except (spec.SpecError, OSError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def mail_test(args) -> int:
+    """keel mail test: one message, and the status= line Postfix logs"""
+    import socket
+    from keel.system import mailops
+    doc = loaded(args.spec)
+    to = args.to or str((doc.get("security") or {}).get("alerts") or "")
+    if not to or to.lower() == "skip":
+        to = str((doc.get("app") or {}).get("email") or "")
+    from keel.spec.validate_mail import _address_errors
+    if _address_errors("to", to):
+        error("no address to send to: give --to, or security.alerts or"
+              " app.email in the spec, one plain email address")
+        return exits.USAGE
+    result = mailops.test(to, "root", socket.getfqdn(), args.wait)
+    for line in result.lines:
+        print(line)
+    return result.code
+
+
+def mail_check(args) -> int:
+    from keel.system import mailops
+    result = mailops.check(args.older_than)
+    for line in result.lines:
+        (print if result.code == mailops.OK else error)(line)
+    return result.code
+
+
+def mail_flush(args) -> int:
+    from keel.system import mailops
+    result = mailops.flush()
+    for line in result.lines:
+        (print if result.code == mailops.OK else error)(line)
+    return result.code
+
+
+def mail_adopt(args) -> int:
+    """The relay of the old console screen, moved to keel's tables"""
+    import shutil
+    from keel.system import mailops
+    from keel.system.effects import Effects
+    from keel.system.execute import execute
+    from keel.system.state import COMMANDS
+    root = args.root
+    live = os.path.abspath(root) == ROOT_DEFAULT
+    available = frozenset(name for name in COMMANDS
+                          if shutil.which(name)) if live else frozenset()
+    plan = mailops.adopt(root, live, available, loaded(args.spec))
+    if plan is None:
+        print("mail adopt: no relay of the old console screen; nothing"
+              " to do")
+        return exits.OK
+    print("mail adopt: tls encrypt, which does not check the certificate"
+          " of the relay; save the Mail Relay screen to choose verify")
+    outcome = execute(plan, Effects(root), label="mail adopt")
+    for line in outcome.lines:
+        print(line)
+    print(outcome.summary())
+    if live and outcome.failed == 0:
+        # what waits since the old relay failed goes out now, rewritten
+        for line in mailops.flush().lines:
+            print(f"mail adopt: {line}")
+    return exits.OK if outcome.failed == 0 else exits.APPLY_FAILED

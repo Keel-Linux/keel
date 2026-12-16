@@ -150,6 +150,15 @@ def inode_steps(path: str) -> list[str]:
     ]
 
 
+MAIL_STEPS = [
+    "See the reason of the relay:",
+    "  here: keel mail check --older-than 0",
+    "  here: journalctl -t postfix/smtp -n 20",
+    "Correct the relay in the console (Mail Relay), then send the queue:",
+    "  here: keel mail flush",
+]
+
+
 def resource_steps(check: str, virt: str) -> list[str]:
     """memory, swap, cpu and load: what to raise, on which host command"""
     memory = check in ("memory", "swap")
@@ -187,6 +196,8 @@ def steps(check: str, target: str, threshold: str, probe: Probe) -> (
     """The advice lines for one alert, running only read only commands"""
     if check in ("link", "throughput"):
         return network_steps(check, target, threshold)
+    if check == "mail":
+        return MAIL_STEPS
     virt = virtualisation(probe)
     if check in ("disk", "inodes"):
         fs = filesystem(target, probe)

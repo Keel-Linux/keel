@@ -29,6 +29,7 @@ from keel.monitor import channelfile
 from keel.monitor.mounts import Mount, real_filesystems
 from keel.monitor.render import render
 from keel.monitor.settings import effective, too_long
+from keel.spec.validate_mail import relay_of
 from keel.system.actions import (
     Action,
     Note,
@@ -77,7 +78,8 @@ def plan_monitor(monitor: dict | None, doc: dict,
     mounts, notes = filesystems(state.mountinfo)
     notes += [Note(f"{problem}: that channel fails until it is fixed")
               for problem in state.secret_problems]
-    content = render(checks, mounts, NOTIFY, cycle.seconds)
+    content = render(checks, mounts, NOTIFY, cycle.seconds,
+                     isinstance(relay_of(doc), dict))
     settings = channelfile.render(doc)
     summary = (f"{watched(mounts, checks)}; monit's cycle is"
                f" {cycle.seconds} s ({cycle.source})")
