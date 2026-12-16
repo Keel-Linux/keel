@@ -218,21 +218,27 @@ def _sha256(path: str) -> str:
 
 def position_of(fresh: str) -> str:
     """The GTID position of the copy, from mariadb_backup_binlog_info;
-    raises Fallback"""
+    raises Fallback
+
+    The file names the binary log, the offset and the GTID of the last
+    change. A holder that has started its binary log and logged no
+    transaction yet (a new pair, keel#452) has no GTID there: the
+    position is empty, and every event of its log comes after the copy,
+    as with the dump (keel.system.dbseed.gtid_position)."""
     try:
         with open(os.path.join(fresh, INFO)) as fob:
             fields = fob.read().split()
     except OSError as e:
         raise Fallback(f"the copy names no binary log position:"
                        f" {e.strerror or e}") from None
+    if len(fields) < 2:
+        raise Fallback("the copy names no binary log position")
     position = fields[2] if len(fields) >= 3 else ""
     try:
         dbgtid.parse(position)
     except ValueError:
         raise Fallback(f"the copy names no GTID position ({position!r})") \
             from None
-    if not position:
-        raise Fallback("the copy names no GTID position")
     return position
 
 

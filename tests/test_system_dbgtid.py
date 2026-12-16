@@ -25,6 +25,17 @@ class TestCarried(unittest.TestCase):
     def test_nothing_logged_gives_an_empty_list(self):
         self.assertEqual(dbgtid.carried("", ""), "")
 
+    def test_an_empty_position_takes_nothing_the_primary_logged_later(self):
+        # keel#452: the copy was made before the primary's first GTID, so
+        # all of its state now was logged after the copy
+        self.assertEqual(dbgtid.carried("0-1031078967-100", ""), "")
+
+    def test_a_domain_the_position_does_not_name_is_not_taken(self):
+        # the copy's position names the last GTID of every domain the
+        # primary had logged: a domain it does not name began later
+        found = dbgtid.carried("0-1-2,0-9-8,2-4-7", "0-9-8")
+        self.assertEqual(found, "0-1-2,0-9-8")
+
     def test_each_domain_keeps_its_position_last(self):
         found = dbgtid.carried("0-1-2,1-1-4,0-9-8", "0-9-8,1-1-5")
         self.assertEqual(found, "0-1-2,0-9-8,1-1-5")
