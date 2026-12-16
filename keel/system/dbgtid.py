@@ -60,13 +60,18 @@ def carried(state: str, position: str) -> str:
     then `position` itself, last, so it stays the last GTID of its domain.
     What the primary logged under the server id of `position` after the
     copy was taken is not taken: the replica has not got it yet, and
-    strict mode would refuse the events that bring it.
+    strict mode would refuse the events that bring it. Nor is a domain
+    that `position` does not name: the position names the last GTID of
+    each domain the primary had logged, so that domain began after the
+    copy. An empty position (a primary that had logged nothing, keel#452)
+    takes nothing.
 
     Raises ValueError for a value that is no GTID list.
     """
     taken = parse(position)
+    domains = {domain for domain, _ in taken}
     others = [(key, sequence) for key, sequence in sorted(parse(state).items())
-              if key not in taken]
+              if key not in taken and key[0] in domains]
     wanted = [f"{domain}-{server}-{sequence}"
               for (domain, server), sequence in others]
     wanted += [one.strip() for one in (position or "").split(",")
