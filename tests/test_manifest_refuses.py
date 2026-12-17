@@ -109,3 +109,66 @@ class AnApplianceRefusesAnOverlay(ManifestCase):
                  "title: extra\nsummary: A test overlay\nrefuses: [anubis]\n")
         self.refused("extra", "refuses: a key of an appliance manifest, not"
                      " of an overlay")
+
+
+class AnExistingNodeGetsTheRefusal(AnApplianceRefusesAnOverlay):
+    """The upgrade case: a node that runs the overlay gets a manifest that
+    refuses it (a new layer or package of the appliance). Keel never
+    rewrites what a person wrote: a spec that declares the overlay enabled
+    is refused, and the refusal names the one line to change. An overlay
+    the spec leaves out takes the manifest's state, disabled, with a
+    warning that names the refusal."""
+
+    def test_the_refusal_names_the_one_line_to_change(self):
+        self.cloud()
+        code, _, err = self.cli("spec", "validate", "--spec",
+                                self.write_spec("enabled"),
+                                "--no-secret-files")
+        self.assertEqual(code, 3)
+        self.assertIn("change overlays.anubis to disabled in this file,"
+                      " then run keel spec apply --system", err)
+
+    def test_an_overlay_the_spec_leaves_out_is_disabled_with_a_warning(self):
+        self.cloud()
+        path = os.path.join(self.tmpdir, "instance.yaml")
+        with open(path, "w") as fob:
+            fob.write("version: 1\n"
+                      "appliance: {name: cloud}\n"
+                      "installation: {mode: simple}\n"
+                      "overlays: {installer: enabled, wireguard: disabled,"
+                      " etcd: disabled, crowdsec: disabled, nginx: enabled,"
+                      " coraza: disabled}\n")
+        code, _, err = self.cli("spec", "validate", "--spec", path,
+                                "--no-secret-files")
+        self.assertEqual(code, 0, err)
+        self.assertIn("overlays.anubis: not declared: cloud refuses anubis"
+                      " (its manifest, refuses:), so apply turns it off;"
+                      " write anubis: disabled", err)
+        self.assertNotIn("gained it", err)
+
+
+class CompleteWritesARefusedOverlayOff(AnApplianceRefusesAnOverlay):
+    """keel spec complete writes what the person did not write: for a
+    refused overlay that is the manifest's state, disabled, even when its
+    unit runs, and it says that apply turns it off"""
+
+    def test_a_running_refused_overlay_is_written_disabled(self):
+        self.cloud()
+        wants = os.path.join(self.root, "etc/systemd/system",
+                             "multi-user.target.wants")
+        os.makedirs(wants, exist_ok=True)
+        os.symlink("../anubis.service", os.path.join(wants, "anubis.service"))
+        path = os.path.join(self.tmpdir, "instance.yaml")
+        with open(path, "w") as fob:
+            fob.write("version: 1\ninstallation: {mode: simple}\n")
+        os.chmod(path, 0o600)
+        code, out, err = self.cli("spec", "complete", "--spec", path)
+        self.assertEqual(code, 0, err)
+        with open(path) as fob:
+            text = fob.read()
+        self.assertIn("anubis: disabled", text)
+        self.assertIn("overlays.anubis: disabled (cloud refuses anubis, its"
+                      " manifest, refuses:; apply turns it off)", out)
+        code, _, err = self.cli("spec", "validate", "--spec", path,
+                                "--no-secret-files")
+        self.assertEqual(code, 0, err)

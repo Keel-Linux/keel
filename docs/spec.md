@@ -1112,6 +1112,37 @@ refused, and each takes its default with the warning. There is no
 default to take without `installation.mode`, nor for an overlay whose
 default in the mode is `ask`: those stay errors.
 
+**An overlay the appliance refuses** (manifest `refuses:`, keel
+0.23.178, [docs/manifest.md](manifest.md)). A refused overlay is
+`disabled` in every mode, and `enabled` is refused. A node can run the
+overlay already when its appliance gains the key, by a new layer or
+package of the appliance. Keel never rewrites what a person wrote, so:
+
+- A spec that declares the overlay `enabled`: `spec validate`, `spec
+  apply` and `diff` refuse it with exit 3 and change nothing. The
+  services keep the state they had. The message names the one line to
+  change: `overlays.anubis: enabled, but opencloud refuses anubis (its
+  manifest, refuses:): write disabled: change overlays.anubis to
+  disabled in this file, then run keel spec apply --system`. Each apply
+  is refused until that line changes; then apply stops the overlay.
+  While the spec is refused, the commands that write it are refused too:
+  `keel-certificate.service` requests no certificate, and `keel mesh
+  sync` adds no member. The firewall stays as it is.
+- A spec that leaves the overlay out: it takes `disabled`, the state of
+  the manifest, as an overlay an upgrade adds (above). Every command
+  that reads the spec warns `overlays.anubis: not declared: opencloud
+  refuses anubis (its manifest, refuses:), so apply turns it off; write
+  anubis: disabled under overlays`, and the next `apply --system` stops
+  the overlay.
+- `keel spec complete` writes a refused overlay that the spec leaves out
+  as `disabled`, also when its units run, and says that apply turns it
+  off. It does not change a line that the spec has.
+
+The first boot is the same: a preseed that declares a refused overlay
+`enabled` is refused with the alert of a refused first boot, and the
+installer (confconsole 2.2.3+keel34) does not ask about a refused
+overlay and writes it `disabled`.
+
 **A spec that names no appliance on a machine that has one.** A first
 boot whose spec declared `installation.mode` and no appliance (a
 preseed, before confconsole 2.2.3+keel30) never named the

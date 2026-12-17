@@ -136,7 +136,8 @@ must be an overlay that a base carries, not one that the appliance itself
 carries (that one it declares `disabled`): else `refuses: NAME is not an
 overlay that a base of APP carries`. The refusal holds for every appliance
 built on the one that refuses. An overlay of the chain that requires a
-refused overlay and is on in a mode is an error of the chain (rule 15).
+refused overlay and is enabled or ask in a mode is an error of the chain
+(rule 15).
 
 The facts of `keel.manifest.facts.gather(root, name)` give `refused`, each
 refused overlay to the appliance that refuses it, and its `defaults`
@@ -144,9 +145,12 @@ column is `disabled` in every mode. confconsole does not ask about a
 refused overlay (decision 0106) and writes it `disabled`. `spec validate`,
 and so `spec apply`, refuses a spec that turns one on:
 `overlays.anubis: enabled, but opencloud refuses anubis (its manifest,
-refuses:): write disabled`. A keel older than the version that brought
-the key refuses it as unknown, so a manifest that writes it needs that
-keel.
+refuses:): write disabled: change overlays.anubis to disabled in this
+file, then run keel spec apply --system`. A node that runs the overlay
+when its appliance gains the key: see "An overlay the appliance refuses"
+in [docs/spec.md](spec.md). A keel older than 0.23.178
+refuses the key as unknown, so a manifest that writes it needs
+`keel (>= 0.23.178)`.
 
 **States are words.** A YAML 1.1 reader (PyYAML, which keel uses) reads an
 unquoted `on`, `off`, `yes` or `no` as a boolean, so a state written `on`
