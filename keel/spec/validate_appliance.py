@@ -70,6 +70,10 @@ class ManifestFacts:
     # offers on its Mode and Role screens
     modes: tuple[str, ...] = INSTALLATION_MODES
     witness: bool = False
+    # the overlays an appliance of the chain refuses, each to that
+    # appliance (keel-opencloud#12): never enabled, and the installer
+    # does not ask about them
+    refused: dict = field(default_factory=dict)
 
 
 def is_name(value: Any) -> bool:
@@ -273,6 +277,11 @@ def _overlays(doc: dict, facts: ManifestFacts) -> list[str]:
                           f" {facts.appliance} ({chain})")
             continue
         if state != "enabled":
+            continue
+        if name in facts.refused:
+            errors.append(
+                f"overlays.{name}: enabled, but {facts.refused[name]}"
+                f" refuses {name} (its manifest, refuses:): write disabled")
             continue
         for required in facts.overlays[name]:
             if states.get(required) != "enabled":

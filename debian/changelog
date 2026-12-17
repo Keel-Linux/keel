@@ -1,3 +1,18 @@
+keel (0.23.178) unstable; urgency=medium
+
+  * keel-opencloud#12: an appliance manifest may say `refuses:`, a list of
+    overlays that a base of its chain carries and that the appliance does
+    not work with (Keel OpenCloud loops on its redirect behind Anubis).
+    A refused overlay is disabled in every mode for that appliance and
+    every appliance built on it, the facts name it (`refused`), so the
+    installer of decision 0106 does not ask about it, and spec validate
+    and spec apply refuse a spec that turns it on, with the reason. A
+    name that no base carries is an error of the chain. A manifest that
+    writes the key needs keel (>= 0.23.178): an older keel refuses it as
+    unknown.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Thu, 17 Dec 2026 04:00:00 +0000
+
 keel (0.23.177) unstable; urgency=medium
 
   * keel#455: no unit of keel uses DynamicUser. On an Incus host with
