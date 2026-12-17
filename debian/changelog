@@ -9,7 +9,9 @@ keel (0.23.178) unstable; urgency=medium
     and spec apply refuse a spec that turns it on, with the reason. A
     name that no base carries is an error of the chain. A manifest that
     writes the key needs keel (>= 0.23.178): an older keel refuses it as
-    unknown.
+    unknown. keel Breaks confconsole (<< 2.2.3+keel34~): an older
+    confconsole asks about a refused overlay and turns it on with nobody
+    to ask, so the first boot would write a spec that keel refuses.
 
  -- KeelLinux maintainers <admin@keellinux.org>  Thu, 17 Dec 2026 04:00:00 +0000
 
