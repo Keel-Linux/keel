@@ -118,10 +118,12 @@ def passwd_line(relay: dict, password: str) -> str:
 def sender_table(send_as: str) -> str:
     """Every envelope sender becomes send_as (sender_canonical_classes
     keeps the headers out), but the senders of Postfix itself, which map
-    to themselves (keel#463); the null sender of a bounce is never looked
-    up. Postfix reads a regexp table without regard to case"""
+    to themselves (keel#463). The null sender of a bounce is looked up
+    too, in its quoted form `""` (cleanup -v on a real node): rewritten,
+    each bounce gets a sender, and its failure makes a new bounce. Postfix
+    reads a regexp table without regard to case"""
     own = "".join(f"/^({name}(@.*)?)$/ ${{1}}\n" for name in OWN_SENDERS)
-    return f"{HEADER}{own}/^.+$/ {send_as}\n"
+    return f'{HEADER}/^("")$/ ${{1}}\n{own}/^.+$/ {send_as}\n'
 
 
 def from_table(send_as: str) -> str:

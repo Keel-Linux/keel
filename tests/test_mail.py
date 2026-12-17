@@ -346,6 +346,9 @@ class TestFromTable(unittest.TestCase):
         table = mailconf.sender_table("me@example.org")
         self.assertNotIn("DUNNO", table)
         cases = {
+            # the null sender of a bounce: Postfix looks it up quoted, ""
+            # (seen with cleanup -v on a real node), and /^.+$/ matched it
+            '""': '""',
             "double-bounce@node.example.org": "double-bounce@node.example.org",
             "Double-Bounce@node.example.org": "Double-Bounce@node.example.org",
             "double-bounce": "double-bounce",
