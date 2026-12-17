@@ -138,8 +138,11 @@ def from_table(send_as: str) -> str:
     addr = r'<([^<>"[:space:]]+)>[[:space:]]*$'
     own = "|".join(OWN_SENDERS)
     return HEADER + "".join(f"{line}\n" for line in (
-        # a notice of Postfix itself keeps its From: (keel#463)
-        f"/^From:(.*[^-a-z0-9._])?({own})@/ DUNNO",
+        # a notice of Postfix itself keeps its From: (keel#463): only its
+        # address counts, never a display name or a tag
+        f"/^From:[^<]*<({own})@[^<>]*>[[:space:]]*$/ DUNNO",
+        f"/^From:[[:space:]]*({own})@[^[:space:],<>]*"
+        r"([[:space:]]*\([^()]*\))?[[:space:]]*$/ DUNNO",
         f"/^From:[^,]*<{me}>[[:space:]]*$/ DUNNO",
         f"/^From:[[:space:]]*{me}[[:space:]]*$/ DUNNO",
         rf'/^From:[[:space:]]*"([^"\\]*)"[[:space:]]*{addr}/'

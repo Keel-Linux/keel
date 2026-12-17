@@ -488,6 +488,15 @@ def add_mail_parser(subparsers) -> None:
     add_common_options(adopt_parser)
     add_root_option(adopt_parser, "adopt the relay of")
     adopt_parser.set_defaults(handler="keel.commands.mail_adopt")
+    refresh_parser = mail_actions.add_parser(
+        "refresh",
+        help="write the Postfix settings and tables of the spec's mail"
+        " section again, and nothing else; nothing when the spec has no"
+        " mail section; what the upgrade of keel runs (keel#463)",
+    )
+    add_common_options(refresh_parser)
+    add_root_option(refresh_parser, "write the mail settings of")
+    refresh_parser.set_defaults(handler="keel.commands.mail_refresh")
 
 
 def add_firewall_parser(subparsers) -> None:

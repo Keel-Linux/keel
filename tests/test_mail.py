@@ -369,6 +369,10 @@ class TestFromTable(unittest.TestCase):
                        " <MAILER-DAEMON@node.example.org>",
                        "From: double-bounce@node.example.org"):
             self.assertEqual(rewrite(self.TABLE, header), header)
+        # only the address of the header counts, not a name or a tag
+        for header in ("From: WordPress <wordpress+mailer-daemon@node>",
+                       'From: "John mailer-daemon@evil" <wordpress@node>'):
+            self.assertIn("<me@example.org>", rewrite(self.TABLE, header))
 
 
 class TestPlan(unittest.TestCase):
