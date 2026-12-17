@@ -1395,6 +1395,32 @@ def mail_flush(args) -> int:
     return result.code
 
 
+def mail_refresh(args) -> int:
+    """keel mail refresh: the mail section alone, converged again, so an
+    upgrade of keel puts new Postfix tables in place (keel#463)"""
+    import shutil
+    from keel.system.effects import Effects
+    from keel.system.execute import execute
+    from keel.system.mail import observe_mail, plan_mail
+    from keel.system.actions import Plan
+    from keel.system.state import COMMANDS
+    root = args.root
+    live = os.path.abspath(root) == ROOT_DEFAULT
+    available = frozenset(name for name in COMMANDS
+                          if shutil.which(name)) if live else frozenset()
+    doc = loaded(args.spec)
+    steps = plan_mail(doc, observe_mail(root, doc), live, available)
+    if not steps:
+        print("mail refresh: no mail section; nothing to do")
+        return exits.OK
+    outcome = execute(Plan(tuple(steps)), Effects(root),
+                      label="mail refresh")
+    for line in outcome.lines:
+        print(line)
+    print(outcome.summary())
+    return exits.OK if outcome.failed == 0 else exits.APPLY_FAILED
+
+
 def mail_adopt(args) -> int:
     """The relay of the old console screen, moved to keel's tables"""
     import shutil

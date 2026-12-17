@@ -1317,7 +1317,19 @@ With the section, `apply --system` also sets `myhostname` to
 `instance.fqdn`, or to `app.domain` when it holds a dot, and
 `myorigin = $myhostname`, so mail to `root` keeps a full name and stays on
 the node, where the alias of `security.alerts` sends it on. It sets
-`notify_classes = bounce, resource, software`. When `monitor.enabled` is
+`notify_classes = resource, software`: no copy of each bounce goes to
+the postmaster, because root goes on to `security.alerts` through the
+relay, and a relay that refuses that address would make a new bounce of
+each copy (keel#463). With `relay: skip` it sets `notify_classes =
+bounce, resource, software`. The rewrite of `send_as` does not change
+the null sender of a bounce (Postfix looks it up as `""`) and the
+senders of Postfix itself (`double-bounce`, `MAILER-DAEMON`): Postfix
+discards a failed bounce, and that stops a loop. A relay that accepts
+only the `send_as` sender refuses a notice of Postfix itself (a full
+queue, a software error), and Postfix discards it: that is the cost of
+the guard. `keel mail refresh` writes the Postfix settings and tables of
+the mail section again and nothing else; the upgrade of keel runs it on
+a node that has a `send_as` table. When `monitor.enabled` is
 true and the spec declares a relay, monit runs `keel mail check`: a
 message deferred for 15 minutes or more goes to every channel of
 `monitor.notify` as the check `mail`.

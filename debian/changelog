@@ -1,3 +1,22 @@
+keel (0.23.179) unstable; urgency=medium
+
+  * keel#463: a mail relay with send_as made Postfix loop when the relay
+    refused a recipient (34217 messages in 8 minutes on a test node). The
+    sender rewrite now keeps the null sender of a bounce (Postfix looks
+    it up quoted, "", and the catch-all took it) and the senders of
+    Postfix itself (double-bounce, MAILER-DAEMON), in the envelope and in
+    the From: header, so Postfix discards a failed bounce again. With a
+    relay, notify_classes is `resource, software`: no copy of each bounce
+    to the postmaster, whose mail goes on to security.alerts through the
+    same relay. A relay that accepts only the send_as sender refuses a
+    notice of Postfix itself, and Postfix discards it: that is the cost
+    of the guard against a loop. keel mail refresh writes the Postfix
+    settings and tables of the mail section again and nothing else; the
+    postinst runs it on a node with a send_as table, so the upgrade
+    stops the loop with no apply.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Thu, 17 Dec 2026 08:00:00 +0000
+
 keel (0.23.178) unstable; urgency=medium
 
   * keel-opencloud#12: an appliance manifest may say `refuses:`, a list of

@@ -483,3 +483,64 @@ class TestReviewFixes(unittest.TestCase):
             f.write("[h.example]:587 a$1@example.org:pw\n")
         relay, _ = mailops.old_relay(root)
         self.assertNotIn("send_as", relay)
+
+
+class TestRefresh(unittest.TestCase):
+    """keel mail refresh (keel#463): the upgrade of keel writes the mail
+    section's Postfix settings and tables again, so a node of 0.23.176 or
+    0.23.177 with a relay and send_as stops the loop without an apply"""
+
+    OLD_TABLE = ("# keel: written by keel spec apply from the mail section"
+                 " (0092)\n/^.+$/ me@example.org\n")
+    SPEC = ("version: 1\ninstance: {fqdn: node.example.org}\n"
+            "mail:\n  relay:\n    host: mail.example.net\n    port: 25\n"
+            "    tls: may\n    send_as: me@example.org\n")
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+        self.postfix = os.path.join(self.root, "etc/postfix")
+        os.makedirs(self.postfix)
+        self.write("main.cf", "myhostname = node.example.org\n"
+                   "relayhost = [mail.example.net]:25\n"
+                   "notify_classes = bounce, resource, software\n")
+        self.write("keel_sender_canonical", self.OLD_TABLE)
+        self.spec = os.path.join(self.root, "instance.yaml")
+        with open(self.spec, "w") as fob:
+            fob.write(self.SPEC)
+
+    def write(self, name, text):
+        with open(os.path.join(self.postfix, name), "w") as fob:
+            fob.write(text)
+
+    def read(self, name):
+        with open(os.path.join(self.postfix, name)) as fob:
+            return fob.read()
+
+    def run_refresh(self, spec_path=None):
+        args = build_parser().parse_args(
+            ["mail", "refresh", "--root", self.root,
+             "--spec", spec_path or self.spec])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = commands.mail_refresh(args)
+        return code, out.getvalue()
+
+    def test_the_old_table_and_notify_classes_are_written_again(self):
+        code, out = self.run_refresh()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.read("keel_sender_canonical"),
+                         mailconf.sender_table("me@example.org"))
+        self.assertIn("notify_classes = resource, software\n",
+                      self.read("main.cf"))
+        # the second run changes nothing
+        code, out = self.run_refresh()
+        self.assertEqual(code, 0)
+        self.assertIn("unchanged", out)
+
+    def test_no_mail_section_does_nothing(self):
+        path = os.path.join(self.root, "none.yaml")
+        code, out = self.run_refresh(path)
+        self.assertEqual(code, 0)
+        self.assertIn("no mail section", out)
+        self.assertEqual(self.read("keel_sender_canonical"), self.OLD_TABLE)

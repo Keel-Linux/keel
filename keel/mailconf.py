@@ -25,8 +25,17 @@ CA_FILE = "/etc/ssl/certs/ca-certificates.crt"
 POSTFIX_LEVELS = {"verify": "secure", "encrypt": "encrypt", "may": "may"}
 SPEC_LEVELS = {"secure": "verify", "verify": "verify", "encrypt": "encrypt",
                "may": "may"}
-# a copy of each bounce to postmaster, an alias of root (amendment 5.4)
+# a copy of each bounce to postmaster, an alias of root (amendment 5.4);
+# with a relay, no copy of the bounces (keel#463): root goes on to
+# security.alerts through the relay, and a relay that refuses that address
+# makes a new bounce of each copy
 NOTIFY_CLASSES = "bounce, resource, software"
+RELAY_NOTIFY_CLASSES = "resource, software"
+# the senders of Postfix itself (keel#463): a failed notice from
+# double-bounce is discarded, and that stops a loop; rewritten, it is a
+# normal message whose failure makes new bounces. A canonical table has no
+# DUNNO, so each one maps to itself
+OWN_SENDERS = ("double-bounce", "mailer-daemon")
 RELAY_SETTINGS = (
     "relayhost", "smtp_sasl_auth_enable", "smtp_sasl_password_maps",
     "smtp_sasl_security_options", "smtp_sasl_tls_security_options",
@@ -71,6 +80,7 @@ def wanted(relay, doc: dict) -> dict[str, str | None]:
         values["smtp_tls_security_level"] = DIRECT_LEVEL
         return values
     port, tls = port_of(relay), tls_of(relay)
+    values["notify_classes"] = RELAY_NOTIFY_CLASSES
     values["relayhost"] = relayhost(relay)
     values["smtp_tls_security_level"] = POSTFIX_LEVELS[tls]
     if port == SMTPS_PORT:
@@ -107,9 +117,13 @@ def passwd_line(relay: dict, password: str) -> str:
 
 def sender_table(send_as: str) -> str:
     """Every envelope sender becomes send_as (sender_canonical_classes
-    keeps the headers out); the null sender of a bounce is never looked
-    up"""
-    return f"{HEADER}/^.+$/ {send_as}\n"
+    keeps the headers out), but the senders of Postfix itself, which map
+    to themselves (keel#463). The null sender of a bounce is looked up
+    too, in its quoted form `""` (cleanup -v on a real node): rewritten,
+    each bounce gets a sender, and its failure makes a new bounce. Postfix
+    reads a regexp table without regard to case"""
+    own = "".join(f"/^({name}(@.*)?)$/ ${{1}}\n" for name in OWN_SENDERS)
+    return f'{HEADER}/^("")$/ ${{1}}\n{own}/^.+$/ {send_as}\n'
 
 
 def from_table(send_as: str) -> str:
@@ -122,7 +136,13 @@ def from_table(send_as: str) -> str:
     """
     me = posix_escape(send_as)
     addr = r'<([^<>"[:space:]]+)>[[:space:]]*$'
+    own = "|".join(OWN_SENDERS)
     return HEADER + "".join(f"{line}\n" for line in (
+        # a notice of Postfix itself keeps its From: (keel#463): only its
+        # address counts, never a display name or a tag
+        f"/^From:[^<]*<({own})@[^<>]*>[[:space:]]*$/ DUNNO",
+        f"/^From:[[:space:]]*({own})@[^[:space:],<>]*"
+        r"([[:space:]]*\([^()]*\))?[[:space:]]*$/ DUNNO",
         f"/^From:[^,]*<{me}>[[:space:]]*$/ DUNNO",
         f"/^From:[[:space:]]*{me}[[:space:]]*$/ DUNNO",
         rf'/^From:[[:space:]]*"([^"\\]*)"[[:space:]]*{addr}/'

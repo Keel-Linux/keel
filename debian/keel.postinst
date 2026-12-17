@@ -30,6 +30,11 @@
 # encrypt and the password kept: keel mail adopt (handbook 0092,
 # amendment of 2026-12-16, section 7). A failure is said and never fails
 # the upgrade.
+#
+# A node with a relay and send_as (keel_sender_canonical exists) gets the
+# Postfix settings and tables of its mail section again: keel mail refresh
+# (keel#463, the tables of 0.23.176 and 0.23.177 loop on a refused
+# recipient). A failure is said and never fails the upgrade.
 set -e
 
 marker=${KEEL_UPGRADE_MARKER:-/run/keel/upgrading}
@@ -62,6 +67,12 @@ fi
 if [ "$1" = "configure" ] && command -v keel >/dev/null 2>&1 \
     && [ -e "${DPKG_ROOT:-}/etc/postfix/sasl_passwd" ]; then
     keel mail adopt --root "${DPKG_ROOT:-/}" || echo "keel: the old mail relay was not adopted; run keel mail adopt" >&2
+fi
+
+if [ "$1" = "configure" ] && command -v keel >/dev/null 2>&1 \
+    && [ -e "${DPKG_ROOT:-}/etc/postfix/keel_sender_canonical" ] \
+    && [ -e "${DPKG_ROOT:-}/etc/keel/instance.yaml" ]; then
+    keel mail refresh --root "${DPKG_ROOT:-/}" || echo "keel: the mail settings were not written again; run keel spec apply --system" >&2
 fi
 
 #DEBHELPER#

@@ -240,6 +240,14 @@ class TestConf(unittest.TestCase):
         self.assertIsNone(values["relayhost"])
         self.assertEqual(values["smtp_tls_security_level"], "may")
         self.assertEqual(values["notify_classes"], mailconf.NOTIFY_CLASSES)
+        self.assertIn("bounce", values["notify_classes"].split(", "))
+
+    def test_a_relay_sends_no_copy_of_each_bounce(self):
+        # keel#463: the copy goes to postmaster, root, security.alerts: a
+        # relay that refuses that address makes a new bounce of each one
+        for relay in (RELAY, {**RELAY, "send_as": "me@example.org"}):
+            values = mailconf.wanted(relay, DOC)
+            self.assertEqual(values["notify_classes"], "resource, software")
 
     def test_relay_of_values(self):
         self.assertEqual(mailconf.relay_of_values({"relayhost": "[h]:465"}),
@@ -265,6 +273,21 @@ class TestConf(unittest.TestCase):
 
     def test_posix_escape(self):
         self.assertEqual(mailconf.posix_escape("a.b+c@d"), r"a\.b\+c@d")
+
+
+def canonical(table: str, address: str) -> str:
+    """Look ADDRESS up in a Postfix regexp canonical table as Postfix
+    does: the first pattern that matches gives the result, ${N} its
+    group; no match keeps the address"""
+    for line in table.splitlines():
+        if line.startswith("#"):
+            continue
+        pattern, result = re.fullmatch(r"/(.*)/ (\S+)", line).groups()
+        found = re.search(pattern, address, re.IGNORECASE)
+        if found:
+            return re.sub(r"\$\{(\d)\}",
+                          lambda m: found.group(int(m.group(1))), result)
+    return address
 
 
 def rewrite(table: str, header: str) -> str:
@@ -313,8 +336,43 @@ class TestFromTable(unittest.TestCase):
             self.assertEqual(rewrite(self.TABLE, header), header)
 
     def test_the_sender_table(self):
-        self.assertEqual(mailconf.sender_table("me@example.org").splitlines()[1],
+        self.assertEqual(mailconf.sender_table("me@example.org").splitlines()[-1],
                          "/^.+$/ me@example.org")
+
+    def test_postfix_keeps_its_own_senders(self):
+        # keel#463: a notice from double-bounce@ that fails is discarded,
+        # which stops a loop; rewritten to send_as it makes new bounces.
+        # DUNNO is not a result of a canonical table: an identity capture
+        table = mailconf.sender_table("me@example.org")
+        self.assertNotIn("DUNNO", table)
+        cases = {
+            # the null sender of a bounce: Postfix looks it up quoted, ""
+            # (seen with cleanup -v on a real node), and /^.+$/ matched it
+            '""': '""',
+            "double-bounce@node.example.org": "double-bounce@node.example.org",
+            "Double-Bounce@node.example.org": "Double-Bounce@node.example.org",
+            "double-bounce": "double-bounce",
+            "MAILER-DAEMON@node.example.org": "MAILER-DAEMON@node.example.org",
+            "mailer-daemon": "mailer-daemon",
+            "wordpress@node.example.org": "me@example.org",
+            "root@node.example.org": "me@example.org",
+            "xdouble-bounce@node.example.org": "me@example.org",
+        }
+        for sender, expected in cases.items():
+            self.assertEqual(canonical(table, sender), expected, sender)
+        self.assertEqual(mailconf.send_as_of(table), "me@example.org")
+
+    def test_a_notice_of_postfix_keeps_its_from(self):
+        for header in ("From: MAILER-DAEMON@node.example.org (Mail Delivery"
+                       " System)",
+                       "From: Mail Delivery System"
+                       " <MAILER-DAEMON@node.example.org>",
+                       "From: double-bounce@node.example.org"):
+            self.assertEqual(rewrite(self.TABLE, header), header)
+        # only the address of the header counts, not a name or a tag
+        for header in ("From: WordPress <wordpress+mailer-daemon@node>",
+                       'From: "John mailer-daemon@evil" <wordpress@node>'):
+            self.assertIn("<me@example.org>", rewrite(self.TABLE, header))
 
 
 class TestPlan(unittest.TestCase):
