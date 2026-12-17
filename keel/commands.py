@@ -206,7 +206,7 @@ def spec_complete(args) -> int:
                            tree, tree.root == LIVE_ROOT,
                            live_link.link_up) is not None))
     found = completion.complete(doc, name, chain, observed, why,
-                                facts.defaults, probed)
+                                facts.defaults, probed, facts.refused)
     if found.unsettled:
         for line in found.said:
             print(f"{path}: {line}")

@@ -59,6 +59,14 @@ class TestControl(unittest.TestCase):
         self.assertIn("keel-overlay-etcd (<< 0.4.0~)", field("Breaks"))
         self.assertNotIn("etcd", field("Depends"))
 
+    def test_a_confconsole_that_asks_about_a_refused_overlay_is_broken(self):
+        """keel 0.23.178 refuses a spec that turns on an overlay the
+        appliance refuses (keel-opencloud#12); confconsole before keel34
+        asks about it and turns it on headless, so the first boot would
+        write a spec keel refuses: an older confconsole is upgraded with
+        keel"""
+        self.assertIn("confconsole (<< 2.2.3+keel34~)", field("Breaks"))
+
 
 if __name__ == "__main__":
     unittest.main()

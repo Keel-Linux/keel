@@ -1,3 +1,26 @@
+keel (0.23.178) unstable; urgency=medium
+
+  * keel-opencloud#12: an appliance manifest may say `refuses:`, a list of
+    overlays that a base of its chain carries and that the appliance does
+    not work with (Keel OpenCloud loops on its redirect behind Anubis).
+    A refused overlay is disabled in every mode for that appliance and
+    every appliance built on it, the facts name it (`refused`), so the
+    installer of decision 0106 does not ask about it, and spec validate
+    and spec apply refuse a spec that turns it on, with the reason. A
+    name that no base carries is an error of the chain. A manifest that
+    writes the key needs keel (>= 0.23.178): an older keel refuses it as
+    unknown. keel Breaks confconsole (<< 2.2.3+keel34~): an older
+    confconsole asks about a refused overlay and turns it on with nobody
+    to ask, so the first boot would write a spec that keel refuses.
+  * The upgrade case: a node that runs the overlay when its appliance
+    gains `refuses:`. A spec that declares it enabled is refused, and the
+    message names the line to change; nothing changes until then. A spec
+    that leaves it out takes disabled, with a warning that names the
+    refusal. keel spec complete writes a refused overlay disabled, also
+    when its units run (docs/spec.md).
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Thu, 17 Dec 2026 04:00:00 +0000
+
 keel (0.23.177) unstable; urgency=medium
 
   * keel#455: no unit of keel uses DynamicUser. On an Incus host with

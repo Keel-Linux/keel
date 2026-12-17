@@ -70,6 +70,10 @@ class ManifestFacts:
     # offers on its Mode and Role screens
     modes: tuple[str, ...] = INSTALLATION_MODES
     witness: bool = False
+    # the overlays an appliance of the chain refuses, each to that
+    # appliance (keel-opencloud#12): never enabled, and the installer
+    # does not ask about them
+    refused: dict = field(default_factory=dict)
 
 
 def is_name(value: Any) -> bool:
@@ -274,6 +278,13 @@ def _overlays(doc: dict, facts: ManifestFacts) -> list[str]:
             continue
         if state != "enabled":
             continue
+        if name in facts.refused:
+            errors.append(
+                f"overlays.{name}: enabled, but {facts.refused[name]}"
+                f" refuses {name} (its manifest, refuses:): write disabled:"
+                f" change overlays.{name} to disabled in this file, then run"
+                " keel spec apply --system")
+            continue
         for required in facts.overlays[name]:
             if states.get(required) != "enabled":
                 errors.append(
@@ -347,11 +358,21 @@ def default_warnings(doc: dict, facts: ManifestFacts | None,
     """One line per overlay that took its default, for validate and the
     other commands that read the spec"""
     mode = _mode(doc)
-    return [f"overlays.{name}: not declared (default: {state}): the chain"
+    refused = facts.refused if facts is not None else {}
+    return [_refused_default(name, refused[name]) if name in refused else
+            f"overlays.{name}: not declared (default: {state}): the chain"
             f" of {facts.appliance} gained it after this spec was last"
             f" applied, so it takes the manifest's default for {mode};"
             " write it out (decisions 0027, 0041)"
             for name, state in defaulted.items()]
+
+
+def _refused_default(name: str, by: str) -> str:
+    """The warning for a refused overlay the spec leaves out: it takes
+    disabled, so apply stops it where it runs (keel-opencloud#12)"""
+    return (f"overlays.{name}: not declared: {by} refuses {name} (its"
+            " manifest, refuses:), so apply turns it off; write"
+            f" {name}: disabled under overlays")
 
 
 def allowed_secret(name: str, facts: ManifestFacts | None) -> bool:

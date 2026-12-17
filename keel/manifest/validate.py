@@ -341,6 +341,7 @@ def _appliance_errors(doc: dict) -> list[str]:
     elif base != NO_BASE and not NAME_RE.fullmatch(base):
         errors.append(f"base: {quote(base)} is not an appliance name")
     errors.extend(_modes_errors(doc))
+    errors.extend(_refuses_errors(doc))
     overlays = doc.get("overlays")
     if overlays is None:
         return errors
@@ -353,6 +354,29 @@ def _appliance_errors(doc: dict) -> list[str]:
                           " name")
             continue
         errors.extend(_states_errors(f"overlays.{overlay}", states))
+    return errors
+
+
+def _refuses_errors(doc: dict) -> list[str]:
+    """`refuses` (keel-opencloud#12): a list of overlay names, each once;
+    that a base carries each one is the chain's rule (resolve)"""
+    if "refuses" not in doc:
+        return []
+    refuses = doc["refuses"]
+    error = list_error("refuses", refuses)
+    if error:
+        return [error]
+    if not refuses:
+        return ["refuses: must name at least one overlay"]
+    errors = []
+    for index, name in enumerate(refuses):
+        key = f"refuses[{index}]"
+        if (not isinstance(name, str) or not NAME_RE.fullmatch(name)
+                or len(name) > MAX_NAME):
+            errors.append(f"{key}: must match {NAME_TEXT}, at most"
+                          f" {MAX_NAME} characters ({quote(name)})")
+        elif name in refuses[:index]:
+            errors.append(f"{key}: {name} is listed twice")
     return errors
 
 

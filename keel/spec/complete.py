@@ -64,12 +64,15 @@ def declared_name(doc: dict) -> str | None:
 
 def complete(doc: dict, name: str, chain: tuple[str, ...], observed: dict,
              why: dict, defaults: dict,
-             probed: frozenset = frozenset()) -> Completion:
+             probed: frozenset = frozenset(),
+             refused: dict | None = None) -> Completion:
     """The completion of DOC for appliance NAME; `chain` its overlays in
     order, `observed` and `why` what inspect read of each, `defaults`
     each overlay's state per mode, `probed` the overlays the machine
     shows a state for (units, an interface): one of them with no
-    observed state is unsettled, never given the default"""
+    observed state is unsettled, never given the default; `refused` the
+    overlays the appliance refuses, each to the appliance that refuses
+    it: those are written disabled whatever runs (keel-opencloud#12)"""
     mode = mode_of(doc)
     added_name = None if declared_name(doc) else name
     said = [f"appliance.name: {name} (the installed appliance)"] \
@@ -80,6 +83,12 @@ def complete(doc: dict, name: str, chain: tuple[str, ...], observed: dict,
     unsettled = []
     for overlay in chain:
         if overlay in declared:
+            continue
+        if refused and overlay in refused:
+            overlays[overlay] = "disabled"
+            said.append(f"overlays.{overlay}: disabled ({refused[overlay]}"
+                        f" refuses {overlay}, its manifest, refuses:; apply"
+                        " turns it off)")
             continue
         state = observed.get(overlay)
         if state in OVERLAY_STATES:

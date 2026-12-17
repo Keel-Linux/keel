@@ -17,6 +17,7 @@ from keel.manifest.constants import (
     APP_SECTIONS,
     APPLIANCE,
     ASK,
+    DISABLED,
     EMBEDDED,
     ENABLED,
     MIGRATE,
@@ -71,6 +72,10 @@ class Resolved:
     # 0028, and whether the appliance itself may be the witness (0076)
     modes: tuple[str, ...] = MODES
     witness: bool = False
+    # the overlays an appliance of the chain refuses (keel-opencloud#12),
+    # each to the appliance that refuses it; their states are disabled in
+    # every mode
+    refused: dict = field(default_factory=dict)
 
 
 def overlay_units(resolved: Resolved, overlay: str) -> tuple[str, ...]:
@@ -101,6 +106,7 @@ def resolve(catalog, top: dict) -> tuple[Resolved | None, list[str]]:
     builder = _Builder(catalog, top["name"])
     for doc in chain:
         builder.add(doc)
+    refused = builder.refuse(chain)
     errors = builder.errors + builder.requires_errors()
     application, paths, more = _application(chain, top["name"], builder)
     errors.extend(more)
@@ -116,7 +122,7 @@ def resolve(catalog, top: dict) -> tuple[Resolved | None, list[str]]:
         options=tuple(builder.items["option"].values()),
         hooks=tuple(builder.hooks), application=application,
         state_paths=paths, modes=modes,
-        witness=top.get("witness") is True,
+        witness=top.get("witness") is True, refused=refused,
     ), errors
 
 
@@ -266,6 +272,28 @@ class _Builder:
                 f"port {pair[0]}/{pair[1]}: declared by"
                 f" {first.item['name']}, {first.origin}, and again by"
                 f" {owned.item['name']}, {owned.origin}")
+
+    def refuse(self, chain: list[dict]) -> dict:
+        """`refuses` of each appliance of the chain (keel-opencloud#12):
+        an overlay a base carries is disabled in every mode; the name of
+        each refused overlay to the appliance that refuses it"""
+        names = [doc["name"] for doc in chain]
+        refused = {}
+        for doc in chain:
+            name = doc["name"]
+            for overlay in doc.get("refuses") or []:
+                state = self.overlays.get(overlay)
+                if (state is None or names.index(state.appliance)
+                        >= names.index(name)):
+                    self.errors.append(
+                        f"{_where(name, self.top)}refuses: {overlay} is not"
+                        f" an overlay that a base of {name} carries")
+                    continue
+                refused.setdefault(overlay, name)
+                self.overlays[overlay] = OverlayState(
+                    overlay, state.appliance,
+                    {mode: DISABLED for mode in MODES}, state.manifest)
+        return refused
 
     def requires_errors(self) -> list[str]:
         """Rule 15: what an enabled (or ask) overlay requires is enabled"""

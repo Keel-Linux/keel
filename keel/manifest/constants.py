@@ -102,8 +102,11 @@ APP_SECTIONS = ("services", "state", "workers", "web")
 # `modes` and `witness` (decision 0076): the installation modes the
 # appliance may be installed in, all three when it says nothing, and
 # whether it may be the cloud advanced witness, which only Core may be
+# `refuses` (keel-opencloud#12): the overlays a base carries that the
+# appliance does not work with; they are disabled in every mode
 APPLIANCE_KEYS = ("base", "overlays", "processes", "checks", "secrets",
-                  "options", "hooks") + APP_SECTIONS + ("modes", "witness")
+                  "options", "hooks") + APP_SECTIONS + ("modes", "witness",
+                                                        "refuses")
 WITNESS_MODE = "cloud_advanced"
 KIND_KEYS = {OVERLAY: OVERLAY_KEYS, APPLIANCE: APPLIANCE_KEYS}
 HOOK_KEYS = {OVERLAY: ("first_boot", "state"),

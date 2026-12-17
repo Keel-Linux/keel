@@ -45,4 +45,5 @@ def gather(root: str, name: str) -> ManifestFacts:
         recorded=overlayrecord.read(root, name),
         modes=resolved.modes,
         witness=resolved.witness,
+        refused=dict(resolved.refused),
     )
